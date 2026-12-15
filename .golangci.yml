@@ -22,6 +22,9 @@ linters:
             - "**/core/hlc/**"
             - "**/core/cbor/**"
             - "**/core/path/**"
+            - "**/core/extsub/**"
+            - "**/core/compile/**"
+            - "**/core/quota/**"
             - "core/chain/**"
             - "core/oplog/**"
             - "core/creds/**"
@@ -29,6 +32,9 @@ linters:
             - "core/hlc/**"
             - "core/cbor/**"
             - "core/path/**"
+            - "core/extsub/**"
+            - "core/compile/**"
+            - "core/quota/**"
             - "!$test"
           deny:
             - pkg: math/rand$
