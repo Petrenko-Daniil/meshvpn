@@ -354,6 +354,13 @@ Chain            { entry (node_id), exit (node_id), status }
 Open points for the ADR: per-endpoint chains (several exits per entry) need a binding from `EntryPoint` to
 `CandidatePath` in `ClientView`; transit hops (`max_hops` 3) need route labels (ROUTING §9).
 
+### 4.6a. External Subscriptions (Proposed)
+
+Importing device-limited third-party VPN subscriptions is proposed in [ADR-0032](adr/0032-external-subscriptions.md) (wire schemas in `spec/extsub/README.md`, `spec/oplog/README.md` §5.2, and `spec/bundle/README.md` §5.3; `v0-draft`, vectors pending):
+
+- **Config Log entities:** `ExternalSubscription` (entity type `7`, scope `extsub:write`) holds AEAD-sealed source credentials (`source_sealed` under `extsub_secret[g]`), `device_limit`, logical `provider` failure domain, whole-value LWW `allowed_groups` / `allowed_classes`, and operating `mode` (`node_gateway` default, `owner_only`, `direct_sticky`); `ExternalLease` (entity type `8`, scope `extsub:lease`) pins `(sub_id, seat_idx, lease_epoch)` to a gateway `Node`, `Device` slot, or `owner_only` `User` with cooldown rather than runtime reassignment.
+- **State Gossip & secrets:** Periodic refresh snapshots (`ExternalSubSnapshot`) travel in encrypted `StateRecord` entries (`extsub/<sub_id_hex>`, §6) rather than the Config Log. `extsub_secret[g]` extends the secrets hierarchy (§4.8) for authorities only; in the default `node_gateway` mode, credentials are delivered solely to the assigned gateway node (`NetworkBundle` field `16 NodeExtCreds`, sealed box `purpose = "node-ext-creds"`) and are never handed to users.
+
 ### 4.7. Op Validation Order
 
 1. Valid signature (ZIP-215).
