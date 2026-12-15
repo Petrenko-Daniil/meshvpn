@@ -1,6 +1,6 @@
 # ADR-0032: Resources, Seats and External Subscriptions
 
-**Status:** proposed · 2026-12-16 · Supplements [ADR-0004](0004-secrets-and-credentials.md), [ADR-0020](0020-sealed-box-format.md), [ADR-0022](0022-path-engine.md), [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0030](0030-device-slots.md) · Related: [ADR-0033](0033-policy-groups-quotas.md) (policies, groups, quotas), [ADR-0034](0034-admin-product-and-extensions.md) (admin product) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §4.6a, `spec/extsub/README.md`, `spec/oplog/README.md` §5/§5.2, `spec/bundle/README.md` §4.2/§5.3 · Refs: #8
+**Status:** proposed · 2026-12-16 (owner decisions of the second round applied) · Supplements [ADR-0004](0004-secrets-and-credentials.md), [ADR-0020](0020-sealed-box-format.md), [ADR-0022](0022-path-engine.md), [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0030](0030-device-slots.md) · Related: [ADR-0033](0033-policy-groups-quotas.md) (policies, groups, quotas), [ADR-0034](0034-admin-product-and-extensions.md) (admin product) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §4.6a, `spec/extsub/README.md`, `spec/oplog/README.md` §5/§5.2, `spec/bundle/README.md` §4.2/§5.3 · Refs: #8
 
 ## Context
 
@@ -69,7 +69,8 @@ Invariants, checked by authorities when materializing the log and by the bundle 
 2. Seat credentials are compiled for the holder only: `DeviceCreds` of one device (`direct`) or `NodeExtCreds` of one node (`gateway`).
 3. A gateway opens provider connections for a seat from one egress address and one synthetic profile (on multi-address hosts the bind address is fixed).
 4. Holders never export seat credentials (no share links, no export to third-party clients).
-5. **Sticky holder.** A holder changes only through a new `lease_epoch`, under the resource's `rebind_policy` (`never` / `manual_only` / `after_cooldown`) and `cooldown_sec`; never automatically for load or fairness. A new assignment also stays for at least `min_dwell_sec` (default 7 days for `direct`) unless revoked or banned.
+   A loan (§7) moves a seat between devices only through the drain protocol, never with two holders at once.
+5. **Sticky holder.** A holder changes only through a new `lease_epoch`, under the resource's `rebind_policy` (`never` / `manual_only` / `after_cooldown`) and `cooldown_sec`; never automatically for load or fairness. A new assignment also stays for at least `min_dwell_sec` (default 7 days for `direct`) unless revoked or banned. Loans (§7) are the only automatic holder change, and they always return the seat to its owner.
 6. If `allocator_node` is set, only that authority's issuer key (besides admin keys with `res:lease`) may write leases for the resource; otherwise only admin and admin-service keys do. This prevents two partitioned authorities from issuing one seat twice.
 
 The lease id stays deterministic: `lease_id = BLAKE2b-256(L("seat-lease") ‖ lp(resource_id) ‖ u64(seat_idx) ‖ u64(lease_epoch))`.
@@ -79,18 +80,34 @@ The lease id stays deterministic: `lease_id = BLAKE2b-256(L("seat-lease") ‖ lp
 The draft's three modes collapse into two delivery methods; "only the owner" is a policy with one subject, not a mode.
 
 1. **`gateway` (default).** One of our nodes holds the seat and dials the provider as an outbound. Credentials go only to that node (`NetworkBundle` field `16 NodeExtCreds`, sealed box `purpose = "node-ext-creds"`). Users never receive provider credentials or URLs; clients see a logical exit (`LogicalNode` with `Provider`). The provider sees one egress IP and one device per seat, however many users are behind it. Access, shaping and lending are enforced by our node, which is trusted.
-2. **`direct`.** One device holds the seat and dials the provider with credentials sealed into its own `DeviceCreds`. Used when our entries are blocked but the provider is reachable, or for a member's own devices. To keep the IP-only kill switch (`CLIENT.md` §11.2), the fetcher resolves endpoint names over DoH and delivers addresses with a short `NotAfter`; the name stays in `sni`/`host`.
+2. **`direct`.** One device holds the seat and dials the provider with credentials sealed into its own `DeviceCreds`. A seat assigned to a user is delivered this way: its configs are available to that user's device directly, at any time. Also used when our entries are blocked but the provider is reachable. To keep the IP-only kill switch (`CLIENT.md` §11.2), the fetcher resolves endpoint names over DoH and delivers addresses with a short `NotAfter`; the name stays in `sni`/`host`.
 
-### 7. Lending and priority return
+### 7. Lending, loans and priority return
 
-Lending moves **usage**, never credentials, and therefore exists only for `gateway` seats (open question Q1):
+How a seat is shared depends on who holds it.
+
+**Gateway seats (held by one of our servers): shared use.** Any users may use the exit, as policies allow; the provider still sees one device.
 
 1. A seat with a beneficiary U is marked for U's devices as `Standing = reserve` (`LogicalNode` field 8): U's path engine does not offer it while U's own paths are good — the owner's balancer ranks it down.
 2. When U does not use it (trusted gateway counters below `idle_bytes` and no sessions for `idle_window_sec`, default 2 h), access opens to borrowers named by policy (`ResourcePolicy.lend`, [ADR-0033](0033-policy-groups-quotas.md) §3): a group, or users whose own paths are currently degraded (a cohort flag set by authorities from aggregated telemetry).
 3. As soon as U needs it (U's traffic reaches the gateway outbound — observed by our node), the gateway gives U priority locally within milliseconds: borrowers are shaped to the remainder and, with `return = immediate`, their sessions on this outbound are closed so they fail over to their own paths. Authorities only record the event.
-4. `direct` seats are never lent. They may only be **transferred**: a new lease epoch after cooldown, subject to coherence (§9) — rare and explicit.
 
-Mechanism (marks, idle detector, local priority on the gateway) is core; who may borrow, idle thresholds and any compensation for lending are policy or business-layer parameters ([ADR-0034](0034-admin-product-and-extensions.md)).
+**Direct seats (held by a user's device): temporary loan with drain.** The seat's credentials move to another device for a while, so the provider must never see two devices at once and never a rapid back-and-forth. A loan is a sequence of lease epochs (`spec/oplog` §5.2), written automatically by the hosted admin's `service` key or the `allocator_node` (`res:lease`), and enabled per resource by `Resource.loan` (`LoanParams`):
+
+| Step | Lease state | What happens | Who confirms | Timeout (default) |
+|---|---|---|---|---|
+| 1. Drain owner | owner epoch `e` → `draining` | the seat leaves the owner device's balancer; its client removes the outbound from `meshbox` on the fly and closes its connections | the owner device reports `seat_drained` to an authority (signed with its bundle token); the authority publishes it as `seat/<id>/<seat>` | `drain_timeout_sec` 600: no confirmation → loan aborted, epoch `e` returns to `active` |
+| 2. Lend | `e` → `released`; epoch `e+1` `active`, holder = borrower device, `beneficiary` = owner, `loan_of_epoch = e`, `not_after` = loan end | the borrower receives the credentials in its next bundle | — | `max_loan_sec` 86400 |
+| 3. End of need | `e+1` → `draining` | when the borrower's own paths have been healthy for 15 min, `not_after` passes, or the owner reclaims: same drain as step 1 on the borrower | borrower `seat_drained`, or credential expiry (`NotAfter` in its bundle) | `drain_timeout_sec`; without confirmation the step waits for credential expiry |
+| 4. Rest | `e+1` → `cooldown`, `cooldown_until = now + loan_cooldown_sec` | the seat is frozen, nobody holds it, so the provider does not see a quick device swap | — | `loan_cooldown_sec` 1800 |
+| 5. Return | epoch `e+2` `active`, holder = the owner device of epoch `e` | the owner gets the seat back | — | — |
+
+- **Owner priority.** If the owner needs the seat during a loan (its own paths are `suspect`/`failed` or `no_path`, reported by its client), the authority starts step 3 immediately; the rest of step 4 is shortened to `reclaim_gap_sec` (default 300). The owner may also always take the seat back by an explicit request.
+- **Who is lent to.** Borrowers come from the same `ResourcePolicy.lend.to` selector; with `own_degraded`, the neediest devices first (worst own paths), within the coherence rule (§9).
+- **Engine requirement.** Steps 1 and 3 need `meshbox` to remove and add outbounds without a restart; this is a requirement on the engine.
+- Loans never bypass the one-holder invariant: each epoch is written only with the previous epoch's `draining`/`released`/`cooldown` op in its `Deps`.
+
+Mechanism (marks, drain protocol, idle detector, local priority on the gateway) is core; who may borrow, thresholds and any compensation for lending are policy or business-layer parameters ([ADR-0034](0034-admin-product-and-extensions.md)).
 
 ### 8. Shrinking
 
@@ -108,9 +125,10 @@ A device's cohort comes from our entry nodes (`ROUTING.md` §7: IP → `(country
 ### 10. Routing: no penalty for being external
 
 - External exits have `trust_penalty = 0` by default. Differences come only from the existing uncertainty penalty of `core/path` (`CLIENT.md` §4.3): an exit measured less often is less certain, and an unprobed path cannot become primary. Once tier T1 (§11) has produced measurements, the external exit competes on equal terms.
-- Traffic classes (`banking`, …) are restricted only by explicit policy (`ResourcePolicy.classes`). Default: everything except `control-plane` (emergency fetch of an end-to-end signed bundle stays allowed). Whether banking goes through external exits by default is open question Q4.
+- Traffic classes (`banking`, …) are restricted only by explicit policy (`ResourcePolicy.classes`) and by the global routing settings. Default: everything except `control-plane` (emergency fetch of an end-to-end signed bundle stays allowed).
+- **Exit trust level.** Sensitive classes (banking and similar) are governed by the global routing settings, not by a fixed rule for external exits. The principle: keep one stable exit IP per user and class, and prefer exits that look legitimate. Every exit, own or external, gets an `exit_trust` level (`Node` field 12, `Resource` field 33, carried as `LogicalNode` field 9): how legitimate its IP looks — a residential or business address used by few people ranks high, an address obviously serving a VPN to thousands of users ranks low. Class policies may require a minimum `exit_trust` and IP stickiness. This is different from the existing node trust levels (`owned`/`trusted`/`untrusted`, `ROUTING.md` §2), which say who controls a node. How `exit_trust` is measured and set is specified later; until then the operator sets it.
 - The `Provider` failure domain (fifth field of `PathSpec.Domain`, `LogicalNode` field 7) stays. It diversifies backups and hedged dials; it is not a penalty.
-- Quota state affects routing only through pacing ([ADR-0033](0033-policy-groups-quotas.md) §4): in `reserve` mode the exit is used only on `no_path`; `paced` does not change selection, the gateway shapes; `boost` may give a bounded cost bonus.
+- Quota state affects routing only through pacing ([ADR-0033](0033-policy-groups-quotas.md) §4): in `reserve` mode the exit is used only on `no_path`; `paced` does not change selection, the gateway shapes; `share` offers unused traffic to the neediest users, with only a small cost bonus for them — an under-spent resource is not pushed on everyone.
 - **Switching primary** between our path and an external one is symmetric: switch when the new cost is ≤ 0.85 × the current one **and** at least 10 ms better on the RTT component, sustained for 5 min with ≥ 5 measurements in the window; stay at least 10 min on a primary; switch at once when the current path fails. Example: ours at 70 ms, external at 40 ms → 43 % better → switch.
 
 ### 11. Monitoring tiers
@@ -175,6 +193,7 @@ Authority compromise exposes `extsub_secret[g]`; remediation is `RemoveKey(issue
 | One egress address and profile per seat | gateway node (`meshd` → `meshbox` outbound) |
 | Coherence | allocator chooses; compiler refuses holders outside the cohort |
 | Lending, priority return | gateway node, locally, from `ResourcePolicy.lend` |
+| Loan of a `direct` seat (drain, cooldown, return) | allocator writes epochs; owner and borrower clients drain `meshbox` on the fly and confirm; compiler projects one holder |
 | Pacing | authorities compute (`core/quota.Pace`), gateways shape, `direct` clients self-limit ([ADR-0033](0033-policy-groups-quotas.md)) |
 | Monitoring tiers, switching hysteresis | path engine of clients (`core/path`) and gateways |
 | Who gets a seat, shrink candidate choice | allocator of the admin product (default) or an extension ([ADR-0034](0034-admin-product-and-extensions.md)); core only validates |
@@ -188,9 +207,18 @@ Stable synthetic `x-hwid` values exist so that legitimate refreshes do not regis
 ### 18. Phasing
 
 - **MVP (by 2026-12-31):** CLI path (`meshctl res import|source set|assign|release|policy|status|explain`); parser for URI lists/base64, sing-box and Xray JSON, `.conf`, `awg://`; `Resource`/`SeatLease` materialization with invariants; single fetcher and snapshots; `gateway` delivery; `direct` for the resource owner's devices; no external penalty and tiers T0/T1 in `core/path`; resource-level pacing modes (ADR-0033 §4, without pools); lab e2e against our own test panel.
-- **Later:** admin product and extensions (ADR-0034); pools and hierarchical water-filling; lending and priority return; client telemetry endpoint; Clash YAML and further formats; `node_traffic`.
+- **Later:** admin product and extensions (ADR-0034); pools and hierarchical water-filling; lending, loans of `direct` seats and priority return; `exit_trust` measurement; client telemetry endpoint; Clash YAML and further formats; `node_traffic`.
 
 Reference vectors (`spec/vectors/extsub/`, extensions of `oplog` and `bundle`) are added in a separate commit after this ADR is accepted.
+
+## Decisions of the project lead (second round, 2026-12-16)
+
+Earlier open questions Q1–Q4 are answered and folded into the Decision above:
+
+- **Q1 lending** — `gateway` seats are shared per policy; a user's `direct` seat may be lent temporarily through the drain protocol with a configurable rest (default 30 min) and owner priority (§7).
+- **Q2 pacing** — corridor 70 / 85 / 95 % with target 75 % accepted; `boost` is moderate and becomes `share`: surplus goes to the neediest users, seats are taken from those who use them least ([ADR-0033](0033-policy-groups-quotas.md) §4).
+- **Q3 hosted admin service key** — may sign seat assignments, limited to `res:lease` ([ADR-0033](0033-policy-groups-quotas.md) §5).
+- **Q4 banking through external exits** — decided by global routing settings using `exit_trust` and IP stickiness (§10), not by a fixed default.
 
 ## Open questions
 
@@ -198,17 +226,14 @@ Pending project-lead decisions; the bracketed default applies until answered. AD
 
 | # | Question | Default |
 |---|---|---|
-| Q1 | Lending only through a gateway (`direct` seats are never lent, only transferred after cooldown)? | [yes] |
-| Q2 | Pacing thresholds 70 / 85 / 95 % (target 75 %), and `boost` enabled by default? | [yes] |
-| Q3 | May the hosted admin sign seat assignments with a service key limited to `res:lease`? | [yes] |
-| Q4 | Banking traffic through external exits by default? | [no] |
 | Q5 | Default coherence rule for multi-seat subscriptions? | [`country`] |
 | Q6 | `http://` subscription URLs? | [allowed with a warning + SSRF filter] |
 | Q7 | Key storage of the desktop admin app in the MVP? | [encrypted file + OS keychain] |
+| Q8 | How `exit_trust` is measured (operator only, or also derived from observed user counts and IP reputation)? | [operator-set in MVP] |
 
 ## Consequences
 
-- Seats can be issued, revoked, lent and replaced without credentials ever moving between users and without the provider seeing more devices than seats.
+- Seats can be issued, revoked, lent and replaced without the provider ever seeing more devices than seats: gateway seats share usage without moving credentials, and `direct` loans move credentials only through drain and rest.
 - The same entities and pacing serve future limited resources (`node_traffic`), so subscriptions are not a special case in the control plane.
 - `gateway` costs an extra hop and gateway bandwidth; it buys trusted accounting, shaping and lending. `direct` avoids that cost but exposes user IPs to the provider and relies on client self-limiting.
 - External exits compete on measured quality; tiered monitoring keeps probe traffic small while our own paths are healthy.

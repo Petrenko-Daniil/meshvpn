@@ -1,6 +1,6 @@
 # ADR-0033: Groups, Resource Policies and Quota Pacing
 
-**Status:** proposed · 2026-12-16 · Supplements [ADR-0003](0003-control-plane-crdt.md), [ADR-0032](0032-external-subscriptions.md) · Related: [ADR-0034](0034-admin-product-and-extensions.md) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §3.3, §4.6a, `spec/oplog/README.md` §5/§5.3, `spec/extsub/README.md` §4.5 · Refs: #8
+**Status:** proposed · 2026-12-16 (owner decisions of the second round applied) · Supplements [ADR-0003](0003-control-plane-crdt.md), [ADR-0032](0032-external-subscriptions.md) · Related: [ADR-0034](0034-admin-product-and-extensions.md) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §3.3, §4.6a, `spec/oplog/README.md` §5/§5.3, `spec/extsub/README.md` §4.5 · Refs: #8
 
 ## Context
 
@@ -82,7 +82,7 @@ The tree is: resource → side pools (`users`, `nodes`) → nested pools → con
 | `target` — set point | 75 % |
 | `hi` — upper bound of the corridor | 85 % |
 | `cap` — hard ceiling, the rest is an emergency reserve for beneficiaries | 95 % |
-| `boost` enabled, maximum cost bonus | yes, 15 % |
+| `share` enabled, maximum cost bonus for needy consumers | yes, 5 % |
 | burst window of token buckets | 30 min |
 
 Inputs for resource r at time t: quota `Q` (the smaller of `quota_bytes` and provider `total`; no quota → mode `free`); period `[T_s, T_e)` (rolling 30 days when unknown); used bytes `U = max(provider used, Σ trusted gateway counters + attributed direct usage)` (ADR-0032 §14); per consumer i: demand `d_i` (EWMA over 1 h of traffic offered before shaping), weight `w_i`, pool; a weekly demand profile `h(τ)` per hour of week (smoothed over past periods, uniform without history).
@@ -92,7 +92,7 @@ Inputs for resource r at time t: quota `Q` (the smaller of `quota_bytes` and pro
 ```
 reserve  if U ≥ cap·Q          (only no_path traffic, only beneficiaries)
 paced    if P > hi·Q
-boost    if P < lo·Q and boost is enabled
+share    if P < lo·Q and share is enabled
 free     otherwise
 ```
 
@@ -109,9 +109,12 @@ A mode change needs two consecutive evaluations, except entering `reserve`, whic
 
 **Step 4 — consumers.** Inside a pool with rate budget `B`, find the level λ with `Σ min(d_i, λ · w_i) = B` and give `a_i = min(d_i, λ · w_i)` (also bounded by `member_cap_bytes` left). Light consumers (`d_i < λ · w_i`) are not limited at all; only the heaviest are. Sorting makes this O(n log n). Each `a_i` becomes a token bucket with burst `a_i × 30 min`, so short bursts are never cut.
 
-**`free` and `boost`.** No shaping (member caps still apply). In `boost` the resource gets a cost bonus in path selection up to the maximum, proportional to the forecast shortfall `(lo·Q − P) / (lo·Q)`, and `bulk`/`streaming` may be allowed by policy, so traffic is drawn to capacity already paid for. This is an incentive to use the resource, not a penalty on others; it is consistent with "no penalty for being external".
+**`free` and `share`.** No shaping (member caps still apply). A resource is **not** pushed on everyone merely because it is under-spent. Instead `share` hands the surplus to those who need it:
+1. **Offer to the neediest.** Consumers whose own paths are poor (cohort flag `own_degraded`, tier T1, or worst recent cost) become eligible borrowers of gateway seats, and only for them the resource gets a small cost bonus (up to `ShareBonusMaxPPM`, default 5 %, proportional to the forecast shortfall `(lo·Q − P) / (lo·Q)`).
+2. **Take from the least active.** When eligible needy users outnumber free seats, the allocator frees seats held by beneficiaries who use them least (shrink key `usage_asc`, trusted counters) — for `direct` seats by a loan with drain and rest ([ADR-0032](0032-external-subscriptions.md) §7), never by an abrupt swap.
+`bulk`/`streaming` stay as policy sets them. This is consistent with "no penalty for being external": nothing is penalized, surplus is redistributed.
 
-**Example.** 500 GB per 30 days; on day 10, 60 GB used, demand 20 GB/day: `P = 460 GB > 425 GB` → `paced`; `E = 375 − 60 = 315 GB` over 20 days ≈ 15.7 GB/day; two heavy consumers at 8 GB/day are cut to about 6 GB/day, the rest notice nothing. A 10 TB resource with the same demand stays in `boost`.
+**Example.** 500 GB per 30 days; on day 10, 60 GB used, demand 20 GB/day: `P = 460 GB > 425 GB` → `paced`; `E = 375 − 60 = 315 GB` over 20 days ≈ 15.7 GB/day; two heavy consumers at 8 GB/day are cut to about 6 GB/day, the rest notice nothing. A 10 TB resource with the same demand is in `share`: its surplus is offered to users with poor own paths, not forced on everyone.
 
 **Enforcement.**
 - `gateway`: the gateway shapes per consumer by `pace/<id>` — trusted and exact.
@@ -145,7 +148,7 @@ Roles map onto these scopes:
 | Network owner | `root` / `admin` keys: everything |
 | Delegated admin, all resources | admin key with `res:write`, `res:lease`, `res:policy` |
 | Delegated admin, own resources | admin key with the `@own` variants |
-| Hosted admin service | `service` key, weight 0, `res:lease` only (open question Q3) |
+| Hosted admin service | `service` key, weight 0, `res:lease` only (decided, ADR-0032 Q3); signs seat assignments and loan epochs |
 | Member with own subscription | MVP: through an administrator; later a `session` key (`Op.Delegation`) with `@own` scopes in the admin app |
 | Authority with `allocator_node` | its issuer key additionally holds `res:lease` (ADR-0031 §5) |
 
@@ -159,9 +162,9 @@ Finer business roles (for example "manager of group X may assign only within X")
 
 See ADR-0032 for the full list. Relevant here (default in brackets):
 
-- **Q2.** Pacing thresholds 70 / 85 / 95 % with target 75 %, `boost` enabled by default? [yes]
-- **Q3.** Hosted admin signs seat assignments with a service key limited to `res:lease`? [yes]
-- **Q1.** Lending only through a gateway (affects `ResourcePolicy.lend`)? [yes]
+Decided by the project lead (2026-12-16) and folded in above: corridor 70 / 85 / 95 % with target 75 %; moderate `share` instead of `boost` (Q2); hosted admin service key limited to `res:lease` (Q3); lending of `direct` seats by loans with drain (Q1).
+
+No open questions remain specific to this ADR; see ADR-0032 for Q5–Q8.
 
 ## Consequences
 

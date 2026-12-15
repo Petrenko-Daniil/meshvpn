@@ -1,6 +1,6 @@
 # ADR-0034: Admin Product and Extension Model
 
-**Status:** proposed · 2026-12-16 · Supplements [ADR-0007](0007-admin-interfaces.md), [ADR-0013](0013-repository-topology.md) · Related: [ADR-0032](0032-external-subscriptions.md), [ADR-0033](0033-policy-groups-quotas.md) · Refs: #8
+**Status:** proposed · 2026-12-16 (owner decisions of the second round applied) · Supplements [ADR-0007](0007-admin-interfaces.md), [ADR-0013](0013-repository-topology.md) · Related: [ADR-0032](0032-external-subscriptions.md), [ADR-0033](0033-policy-groups-quotas.md) · Refs: #8
 
 ## Context
 
@@ -59,7 +59,7 @@ The desktop application is the `meshctl ui` of ADR-0007 in a native window, buil
 
 ### 4. Hosted mode
 
-`meshadmin` runs on a server for a round-the-clock allocator, telemetry dashboards and web access of delegated administrators and members. It holds a separate `service` key (weight 0) limited to `res:lease` (open question Q3); optionally `res:policy@own` for policies it creates. Dangerous operations (users, keys, network-wide policies) are signed only by people in the desktop app or `meshctl`. Web login accounts and sessions live in the admin database and grant nothing in the protocol by themselves.
+`meshadmin` runs on a server for a round-the-clock allocator, telemetry dashboards and web access of delegated administrators and members. It holds a separate `service` key (weight 0) limited to `res:lease` (decided by the project lead); it signs seat assignments and the loan epochs of ADR-0032 §7, and may additionally hold `res:policy@own` for policies it creates. Dangerous operations (users, keys, network-wide policies) are signed only by people in the desktop app or `meshctl`. Web login accounts and sessions live in the admin database and grant nothing in the protocol by themselves.
 
 ### 5. Extension mechanism: compile-time composition
 
@@ -112,7 +112,6 @@ Compatibility: a breaking change of `ext/v1` is a new major version; the admin p
 
 See ADR-0032 for the full list. Relevant here (default in brackets):
 
-- **Q3.** Hosted admin signs seat assignments with a service key limited to `res:lease`? [yes]
 - **Q7.** Desktop key storage in the MVP? [encrypted file + OS keychain]
 
 ## Consequences
