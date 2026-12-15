@@ -39,5 +39,7 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0029](0029-meshbox-engine.md) | Unified `meshbox` engine for client and server | accepted |
 | [0030](0030-device-slots.md) | Per-device credential slots, AWG leases, node transport keys, `K_N[g]`, `probe-sink` | accepted |
 | [0031](0031-authority-sync-v1.md) | Authority wire contract and synchronization v1 | accepted |
-| [0032](0032-external-subscriptions.md) | Importing third-party VPN subscriptions | proposed |
+| [0032](0032-external-subscriptions.md) | Resources, seats and external subscriptions | proposed |
+| [0033](0033-policy-groups-quotas.md) | Groups, resource policies and quota pacing | proposed |
+| [0034](0034-admin-product-and-extensions.md) | Admin product and extension model | proposed |
 | [0035](0035-awg-in-default-builds.md) | AmneziaWG in the default desktop client and server builds | accepted |
