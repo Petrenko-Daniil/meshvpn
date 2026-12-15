@@ -13,3 +13,6 @@
 [submodule "lab"]
 	path = lab
 	url = https://github.com/Petrenko-Daniil/meshvpn-lab.git
+[submodule "server"]
+	path = server
+	url = https://github.com/Petrenko-Daniil/meshvpn-server.git

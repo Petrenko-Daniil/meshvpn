@@ -60,7 +60,7 @@ documentation, issues and pull requests.
   `Rand`). This is what makes the deterministic simulator possible.
 - **Module graph.** `engine/` never imports `core/`; `core/` never imports `engine/`;
   `client/` and `server/` assemble both (ADR-0029).
-- **Submodules.** `spec/`, `core/`, `client/`, `lab/` and `engine/` are git submodules (separate
+- **Submodules.** `spec/`, `core/`, `client/`, `server/`, `lab/` and `engine/` are git submodules (separate
   repositories). Commit inside the submodule, push it, then commit the new submodule pointer in
   this repository (`<dir>: bump to <short sha>`). Keep the one-component-per-commit rule.
 - **Engine.** `engine/` is the submodule: the `meshbox` repository

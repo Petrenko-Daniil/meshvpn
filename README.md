@@ -17,7 +17,7 @@ The workspace is split into independent Go modules (`go.work`), each in its own 
 
 ```
 spec  ◀──  core  ◀──┐
-                    ├──  client / lab
+                    ├──  client / server / lab
            engine ◀─┘
 ```
 
@@ -25,6 +25,7 @@ spec  ◀──  core  ◀──┐
 - `core/` ([`meshvpn-core`](https://github.com/Petrenko-Daniil/meshvpn-core)) — Deterministic control plane (`chain`, `oplog`, `creds`, `sync`), routing (`path`, `plan`, `probes`), node compiler (`compile`, `node`), deterministic simulator (`sim`), `meshctl`, and `meshd`. Depends only on `spec/`.
 - `engine/` — git submodule: the standalone [`meshbox`](https://github.com/Petrenko-Daniil/meshbox) data-plane engine (Go library, local API, CLI) with build profiles (`full`, `client`, `server`, `awg`). Does not import `core/`.
 - `client/` ([`meshvpn-client`](https://github.com/Petrenko-Daniil/meshvpn-client)) — Native `meshvpn` client for Linux and Windows: agent loop, `ClientView` projection, `core/path` integration, TUN/DNS, and OS kill switch. Imports `core/`, `engine/`, and `spec/`.
+- `server/` ([`meshvpn-server`](https://github.com/Petrenko-Daniil/meshvpn-server)) — Server daemon `meshd`: node and authority roles; assembles `core/` and `engine/`.
 - `lab/` ([`meshvpn-lab`](https://github.com/Petrenko-Daniil/meshvpn-lab)) — End-to-end test harnesses, `netns` + `nftables` censorship emulation, and throughput/probe meters.
 
 ## Build and Test
