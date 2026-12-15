@@ -4,7 +4,7 @@ An ADR records a single architectural decision: its context, chosen design, and 
 
 - **Authoritative source:** If any specification contradicts an accepted ADR, the accepted ADR takes precedence.
 - **Immutable history:** Decisions change only by introducing a new ADR (`supersedes ADR-NNNN`); the replaced ADR becomes a short stub pointing to its replacement.
-- **Statuses:** `accepted` · `draft` (pending calibration or final selection) · `superseded by ADR-NNNN`.
+- **Statuses:** `accepted` · `proposed` (awaiting project lead review) · `draft` (pending calibration or final selection) · `superseded by ADR-NNNN`.
 
 | # | Decision | Status |
 |---|---|---|
@@ -39,4 +39,5 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0029](0029-meshbox-engine.md) | Unified `meshbox` engine for client and server | accepted |
 | [0030](0030-device-slots.md) | Per-device credential slots, AWG leases, node transport keys, `K_N[g]`, `probe-sink` | accepted |
 | [0031](0031-authority-sync-v1.md) | Authority wire contract and synchronization v1 | accepted |
+| [0032](0032-external-subscriptions.md) | Importing third-party VPN subscriptions | proposed |
 | [0035](0035-awg-in-default-builds.md) | AmneziaWG in the default desktop client and server builds | accepted |
