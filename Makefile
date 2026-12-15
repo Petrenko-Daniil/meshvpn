@@ -1,7 +1,7 @@
 # MeshVPN workspace Makefile. Run `make help`.
 
 SHELL     := bash
-MODULES   := spec core engine client lab
+MODULES   := spec core engine client server lab
 TOOLS_DIR := $(CURDIR)/.tools
 BIN_DIR   := $(CURDIR)/bin
 GO        ?= go
@@ -63,7 +63,7 @@ vectors-check: ## Regenerate reference vectors and fail if any differ
 	@tools/vectors-check.sh
 
 # Build tags per module: sets `tags` inside the per-module shell loops.
-MODTAGS = tags=; if [ "$$m" = client ]; then tags='$(CLIENT_TAGS)'; elif [ "$$m" = engine ]; then tags='$(ENGINE_TAGS)'; fi
+MODTAGS = tags=; if [ "$$m" = client ]; then tags='$(CLIENT_TAGS)'; elif [ "$$m" = engine ]; then tags='$(ENGINE_TAGS)'; elif [ "$$m" = server ]; then tags='$(SERVER_TAGS)'; fi
 
 # Go files of a module, without fetched third-party sources.
 GOFILES = find . -path ./third_party -prune -o -name '*.go' -print0
@@ -85,8 +85,11 @@ lint: engine-src ## golangci-lint (skipped if not installed)
 
 test: $(addprefix test-,$(MODULES)) ## Run all tests
 
-$(addprefix test-,$(filter-out client engine,$(MODULES))): test-%:
+$(addprefix test-,$(filter-out client engine server,$(MODULES))): test-%:
 	@echo "test $*"; cd $* && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) ./...
+
+test-server: engine-src
+	@echo "test server"; cd server && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(SERVER_TAGS)' ./...
 
 # Vision inside sing-vmess trips Go's -race checkptr on unsafe slice->bytes.Reader
 # conversion, so TestVision* runs separately with checkptr disabled (like TestXray*).
@@ -117,6 +120,7 @@ build: engine-src ## Build binaries for linux/amd64 and windows/amd64 into ./bin
 	@mkdir -p $(BIN_DIR)
 	cd core   && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/...
 	cd client && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/...
+	cd server && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(SERVER_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/meshd
 	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/meshctl
 	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/...
 
