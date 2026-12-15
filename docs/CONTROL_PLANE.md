@@ -371,19 +371,20 @@ Resource        { kind (ext_sub|node_traffic), label, provider, tags[], delivery
                   capacity, owner_user, pool_seats, creator_key, id_nonce, lifetime (term|renewing|unknown),
                   period, quota_bytes, expire_at, coherence (none|country|asn), home_cohort,
                   rebind_policy, cooldown_sec, min_dwell_sec, allocator_node, fetcher_node,
-                  refresh_sec, allow_insecure_tls, status, monitor{}, pacing{} }      // entity 7, res:write
+                  refresh_sec, allow_insecure_tls, status, monitor{}, pacing{}, loan{},
+                  exit_trust }                                                          // entity 7, res:write
 SeatLease       { resource, seat_idx, lease_epoch, holder_kind (device|node), holder_id, slot,
-                  state (active|cooldown|released), cooldown_until, profile_sealed, secret_gen,
-                  beneficiary, source_gen, not_after }                                  // entity 8, res:lease
+                  state (active|cooldown|released|draining), cooldown_until, profile_sealed, secret_gen,
+                  beneficiary, source_gen, not_after, loan_of_epoch }                                  // entity 8, res:lease
 Group           { name, kind (user|node), rank, tags[] }                               // entity 9, users:write
 ResourcePolicy  { resources, subjects, role, effect, priority, max_seats, classes[],
                   shrink_order[], lend{}, not_after, creator_key, id_nonce }            // entity 10, res:policy
 QuotaPool       { resources, side (users|nodes), parent, members, guaranteed_ppm, ceil_ppm,
                   weight, weight_mode, member_cap_bytes, slack, creator_key, id_nonce } // entity 11, res:policy
-User.groups[], User.tags[], Node.groups[]                                                // membership and tags
+User.groups[], User.tags[], Node.groups[], Node.exit_trust                              // membership, tags, exit trust
 ```
 
-- **One seat, one client.** A seat is held by exactly one device slot or one gateway node; the holder is sticky and changes only through a new `lease_epoch` after cooldown. `beneficiary` (whose seat it is) is separate from the holder, so usage can be lent through a gateway without moving credentials.
+- **One seat, one client.** A seat is held by exactly one device slot or one gateway node; the holder is sticky and changes only through a new `lease_epoch` after cooldown. `beneficiary` (whose seat it is) is separate from the holder, so usage can be shared through a gateway without moving credentials; a user's `direct` seat can be lent temporarily only through drain → loan → rest (default 30 min) → return (ADR-0032 §7).
 - **State Gossip & secrets.** Subscription snapshots (`res/<id>/snap`, encrypted), pacing state (`pace/<id>`), trusted usage (`usage/res/…`) and monitoring state (`mon/…`) are `StateRecord`s (§6), never Config Log ops. `extsub_secret[g]` extends the secrets hierarchy (§4.8) for authorities only. With `gateway` delivery (default), credentials go solely to the holding node (`NetworkBundle` field `16 NodeExtCreds`, sealed box `purpose = "node-ext-creds"`) and never to users.
 
 ### 4.7. Op Validation Order
