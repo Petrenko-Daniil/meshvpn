@@ -87,16 +87,16 @@ The tree is: resource → side pools (`users`, `nodes`) → nested pools → con
 
 Inputs for resource r at time t: quota `Q` (the smaller of `quota_bytes` and provider `total`; no quota → mode `free`); period `[T_s, T_e)` (rolling 30 days when unknown); used bytes `U = max(provider used, Σ trusted gateway counters + attributed direct usage)` (ADR-0032 §14); per consumer i: demand `d_i` (EWMA over 1 h of traffic offered before shaping), weight `w_i`, pool; a weekly demand profile `h(τ)` per hour of week (smoothed over past periods, uniform without history).
 
-**Step 1 — forecast and mode.** `P = U + Σ_{τ ∈ [t, T_e)} D̂ · h(τ) / h(t)`, where `D̂ = Σ d_i` is current demand. Then:
+**Step 1 — forecast and mode.** `P = U + Σ_{τ ∈ [t, T_e)} D̂ · h(τ) / h(t)`, where `D̂ = Σ d_i` is current demand. Demand is profile-normalised: each history bucket is first rescaled to the weight of the current hour (`bucket · h(t) / h(bucket)`) and only then smoothed by the EWMA; a plain EWMA lags the profile and overestimates demand right after a peak (measured: ≈ 5× at night after the evening peak). Then:
 
 ```
 reserve  if U ≥ cap·Q          (only no_path traffic, only beneficiaries)
-paced    if P > hi·Q
+paced    if P > hi·Q   (leave paced only when P ≤ target·Q)
 share    if P < lo·Q and share is enabled
 free     otherwise
 ```
 
-A mode change needs two consecutive evaluations, except entering `reserve`, which is immediate.
+A mode change needs two consecutive evaluations, except entering `reserve`, which is immediate. Exiting `paced` uses the lower threshold `target` (hysteresis): with exit at `hi` the forecast re-enters the corridor near the period end, the mode turns `free` and usage runs up to `hi` (simulation: 84–85 % instead of 75 %).
 
 **Step 2 — budget (`paced`).** Remaining entitlement `E = max(target·Q − U, 0)`, spread over the rest of the period by the profile: rate budget `R(τ) = E · h(τ) / Σ_{τ' ∈ [t, T_e)} h(τ')` per hour.
 
