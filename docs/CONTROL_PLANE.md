@@ -77,7 +77,14 @@ network:write   — global network settings
 log:checkpoint  — sign Config Log checkpoints (§4.9)
 bundle:issue    — sign ClientView bundles for devices (spec/bundle, ADR-0027)
 awg:lease       — allocate and release AmneziaWG address leases (ADR-0018, ADR-0030)
+res:write       — create, update and revoke resources (proposed, ADR-0032)
+res:lease       — assign and release resource seats (proposed, ADR-0032)
+res:policy      — resource policies and quota pools (proposed, ADR-0033)
 ```
+
+Proposed qualifier `@own` (ADR-0033 §5): a `res:*` scope written as `res:write@own`, `res:lease@own`
+or `res:policy@own` applies only to entities whose immutable `creator_key` is the author's key
+(`spec/oplog/README.md` §5.2).
 
 ### 3.4. AUM Wire Structure
 
@@ -354,12 +361,30 @@ Chain            { entry (node_id), exit (node_id), status }
 Open points for the ADR: per-endpoint chains (several exits per entry) need a binding from `EntryPoint` to
 `CandidatePath` in `ClientView`; transit hops (`max_hops` 3) need route labels (ROUTING §9).
 
-### 4.6a. External Subscriptions (Proposed)
+### 4.6a. Resources, Seats and Policies (Proposed)
 
-Importing device-limited third-party VPN subscriptions is proposed in [ADR-0032](adr/0032-external-subscriptions.md) (wire schemas in `spec/extsub/README.md`, `spec/oplog/README.md` §5.2, and `spec/bundle/README.md` §5.3; `v0-draft`, vectors pending):
+Limited resources not operated by the network — third-party VPN subscriptions first — are proposed in [ADR-0032](adr/0032-external-subscriptions.md); groups, policies and quota pacing in [ADR-0033](adr/0033-policy-groups-quotas.md); the admin product that drives them in [ADR-0034](adr/0034-admin-product-and-extensions.md). Wire schemas: `spec/oplog/README.md` §5, §5.2, §5.3, `spec/extsub/README.md`, `spec/bundle/README.md` §4.2, §5.3 (`v0-draft`, vectors pending).
 
-- **Config Log entities:** `ExternalSubscription` (entity type `7`, scope `extsub:write`) holds AEAD-sealed source credentials (`source_sealed` under `extsub_secret[g]`), `device_limit`, logical `provider` failure domain, whole-value LWW `allowed_groups` / `allowed_classes`, and operating `mode` (`node_gateway` default, `owner_only`, `direct_sticky`); `ExternalLease` (entity type `8`, scope `extsub:lease`) pins `(sub_id, seat_idx, lease_epoch)` to a gateway `Node`, `Device` slot, or `owner_only` `User` with cooldown rather than runtime reassignment.
-- **State Gossip & secrets:** Periodic refresh snapshots (`ExternalSubSnapshot`) travel in encrypted `StateRecord` entries (`extsub/<sub_id_hex>`, §6) rather than the Config Log. `extsub_secret[g]` extends the secrets hierarchy (§4.8) for authorities only; in the default `node_gateway` mode, credentials are delivered solely to the assigned gateway node (`NetworkBundle` field `16 NodeExtCreds`, sealed box `purpose = "node-ext-creds"`) and are never handed to users.
+```
+Resource        { kind (ext_sub|node_traffic), label, provider, tags[], delivery (gateway|direct),
+                  source_kind, source_sealed, secret_gen, source_gen, capacity_mode (fixed|unknown|unlimited),
+                  capacity, owner_user, pool_seats, creator_key, id_nonce, lifetime (term|renewing|unknown),
+                  period, quota_bytes, expire_at, coherence (none|country|asn), home_cohort,
+                  rebind_policy, cooldown_sec, min_dwell_sec, allocator_node, fetcher_node,
+                  refresh_sec, allow_insecure_tls, status, monitor{}, pacing{} }      // entity 7, res:write
+SeatLease       { resource, seat_idx, lease_epoch, holder_kind (device|node), holder_id, slot,
+                  state (active|cooldown|released), cooldown_until, profile_sealed, secret_gen,
+                  beneficiary, source_gen, not_after }                                  // entity 8, res:lease
+Group           { name, kind (user|node), rank, tags[] }                               // entity 9, users:write
+ResourcePolicy  { resources, subjects, role, effect, priority, max_seats, classes[],
+                  shrink_order[], lend{}, not_after, creator_key, id_nonce }            // entity 10, res:policy
+QuotaPool       { resources, side (users|nodes), parent, members, guaranteed_ppm, ceil_ppm,
+                  weight, weight_mode, member_cap_bytes, slack, creator_key, id_nonce } // entity 11, res:policy
+User.groups[], User.tags[], Node.groups[]                                                // membership and tags
+```
+
+- **One seat, one client.** A seat is held by exactly one device slot or one gateway node; the holder is sticky and changes only through a new `lease_epoch` after cooldown. `beneficiary` (whose seat it is) is separate from the holder, so usage can be lent through a gateway without moving credentials.
+- **State Gossip & secrets.** Subscription snapshots (`res/<id>/snap`, encrypted), pacing state (`pace/<id>`), trusted usage (`usage/res/…`) and monitoring state (`mon/…`) are `StateRecord`s (§6), never Config Log ops. `extsub_secret[g]` extends the secrets hierarchy (§4.8) for authorities only. With `gateway` delivery (default), credentials go solely to the holding node (`NetworkBundle` field `16 NodeExtCreds`, sealed box `purpose = "node-ext-creds"`) and never to users.
 
 ### 4.7. Op Validation Order
 
