@@ -1,0 +1,15 @@
+[submodule "engine"]
+	path = engine
+	url = https://github.com/Petrenko-Daniil/meshbox.git
+[submodule "spec"]
+	path = spec
+	url = https://github.com/Petrenko-Daniil/meshvpn-spec.git
+[submodule "core"]
+	path = core
+	url = https://github.com/Petrenko-Daniil/meshvpn-core.git
+[submodule "client"]
+	path = client
+	url = https://github.com/Petrenko-Daniil/meshvpn-client.git
+[submodule "lab"]
+	path = lab
+	url = https://github.com/Petrenko-Daniil/meshvpn-lab.git

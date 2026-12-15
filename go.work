@@ -1,0 +1,9 @@
+go 1.26.0
+
+use (
+	./client
+	./core
+	./engine
+	./lab
+	./spec
+)

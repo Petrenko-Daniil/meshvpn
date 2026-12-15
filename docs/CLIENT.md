@@ -1,0 +1,380 @@
+# MeshVPN Client Architecture (v0-draft)
+
+> Status: v0-draft. Authoritative decisions: [ADR-0023](adr/0023-client-engine-embedded.md) (embedded `meshbox`), [ADR-0027](adr/0027-control-plane-order-and-bundle.md) (bundle delivery), [ADR-0028](adr/0028-r0-client.md) (client-side path selection). Related specs: [ROUTING.md](ROUTING.md), [ENGINE.md](ENGINE.md), [CONTROL_PLANE.md](CONTROL_PLANE.md), [ARCHITECTURE.md](ARCHITECTURE.md).
+
+---
+
+## 1. Terminology
+
+| Term | Meaning |
+|---|---|
+| **Agent** | `meshvpn` Go control/orchestration logic: bundle verification, path engine, probes, kill switch, CLI |
+| **Engine (`meshbox`)** | Embedded `sing-box-lx` fork providing TUN, DNS, and transport protocols (ADR-0023) |
+| **`mesh` outbound** | Custom engine outbound calling `core/path` per connection and managing child hops |
+| **Path engine** | `core/path`: deterministic, I/O-free path selection kernel `(state, event, Clock) → (state, actions)` |
+| **`Dataplane`** | Contract C10 between `core/path` and `client/engine` (§3.4) |
+| **Entry / Exit** | First hop reached over the censored access network / final hop reaching the destination |
+| **Link** | Inter-node channel (`node → node`); nodes select inter-node transport independently (§6.3) |
+| **Client graph edge** | `(from, to, transport)` for `me → entry`; logical edge (`node ⇒ node`) for inter-node hops |
+| **Path** | `me —transport→ entry → [transit] → exit` for a traffic class |
+| **Interruption** | Gap between consecutive successes in `lab/meter` probe streams |
+| **`NetworkBundle` / `ClientView`** | Signed network bundle (ADR-0027) and verified per-device routing view |
+
+---
+
+## 2. Goals and Boundaries
+
+- **Continuous path quality:** select full multi-hop chains rather than fastest first hop (§4), monitor live traffic + end-to-end probes (§5), and upgrade with hysteresis and soft exit pinning (§4.7–4.8).
+- **Interruption metric (`lab/meter`):** measured across short HTTP requests (every 200 ms to exit overlay), long downloads, and UDP echo; reported as failure counts and `p50/p95/max` gap durations.
+- **Stack limits:** already-established TCP connections cannot move across paths without a resumable client↔exit session (`Dataplane.Migrate`, §13). On path failure, active connections on that path are closed explicitly (`RST`/`FIN`) so applications reconnect immediately over a standby path.
+
+---
+
+## 3. Process Structure
+
+### 3.1. Single Process
+
+```
+┌─────────────────────── meshvpn (single process, root/CAP_NET_ADMIN) ───────────────────────┐
+│  client/agent                         core/path (deterministic)                            │
+│  ├─ bundle → verify → ClientView      ├─ graph, cost, k-paths (Yen)                        │
+│  ├─ local baseline cache              ├─ readiness: healthy/suspect/failed/recovering      │
+│  ├─ probe scheduler & budget          ├─ assign: per-connection decision, exit pinning     │
+│  └─ platform/{linux,windows}          └─ explain: decision log                             │
+│                                              ▲ observations + Clock   │ decisions          │
+│                                              ── Contract C10 Dataplane ──                  │
+│  client/engine (meshbox)                                                                   │
+│  ├─ sing-box-lx library: TUN, DNS (fakeip), protocols                                      │
+│  ├─ `mesh` outbound + ConnectionTracker (bytes, timing, close)                             │
+│  └─ Dataplane adapter: EnsurePaths, Probe, Close, Migrate, Events                          │
+└────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+A single process is required because per-connection routing and per-connection termination sit directly on the connection path (external Clash APIs only switch selectors globally; ADR-0023). Kernel-resident kill switches (`nftables` on Linux, persistent WFP on Windows) prevent leaks even if the process crashes (§11).
+
+### 3.2. Package Dependencies
+
+| Package | Responsibility | Dependencies | Deterministic |
+|---|---|---|---|
+| `core/path` | Graph, cost, k-paths, readiness, assignment, exit pin, explain | `Clock`, C10 types | Yes |
+| `core/sim` | Censorship/flap/freeze simulation scenarios | `core/path` | Yes |
+| `client/agent` | Bundle/view handling, storage, prober, event loop, CLI | `core/*`, `spec` | No (I/O) |
+| `client/engine` | `meshbox` embedding, `mesh` outbound, tracker, C10 adapter | `engine`, `core/path` types | No |
+| `client/platform/{linux,windows}` | TUN routes, kill switch, DNS, OS service | OS APIs | No |
+
+`core/path` never imports `engine` and performs no I/O, enabling deterministic simulation.
+
+### 3.3. `mesh` Outbound
+
+- Registered externally via `outbound.Register[Options](include.OutboundRegistry(), "mesh", ctor)` as the default tunneled outbound.
+- Calls `Decider.Route(ConnMeta)` synchronously in memory per new connection to obtain `PathID`, then dials child hops instantiated via `registry.CreateOutbound`.
+- Uses a custom dialer to access outer-socket `fd` (`TCP_INFO` unacknowledged bytes, ACK progress, retransmits, `srtt`) for freeze detection (§5.3).
+- Uses `Router.AppendTracker(ConnectionTracker)` for byte/duration/close telemetry and wraps accepted connections so `Close(ConnID, reason)` terminates both sides (`RST`/`FIN` toward TUN).
+- Depends only on standard upstream extension points so the engine base remains swappable (ADR-0023).
+
+### 3.4. Contract C10: `Dataplane`
+
+```go
+// Package path (core/path) owns these types; client/engine implements Dataplane.
+
+type PathID string // stable id: hop sequence + client->entry transport
+type ConnID uint64
+
+// Decider is implemented by core/path and called by `mesh` per new connection.
+// Must not block or perform I/O.
+type Decider interface {
+    Route(m ConnMeta) Decision // Decision{Path PathID, Reason ReasonCode} or Reject
+}
+
+// Dataplane is implemented by client/engine (C10).
+type Dataplane interface {
+    // EnsurePaths materializes hop instances for paths and releases unlisted ones.
+    // Idempotent; must not break active connections on retained paths.
+    EnsurePaths(ctx context.Context, paths []PathSpec) error
+
+    // Probe runs an active probe over a path (light | deep | e2e), honoring spec budget.
+    Probe(ctx context.Context, path PathID, spec ProbeSpec) (ProbeID, error)
+
+    // Close terminates one connection on both sides (TUN receives RST/FIN).
+    Close(conn ConnID, reason ReasonCode) error
+
+    // Migrate moves a live connection to another path seamlessly (ErrUnsupported until resumable sessions).
+    Migrate(conn ConnID, to PathID) error
+
+    // Events emits ConnOpened, ConnProgress (bytes, outer TCP_INFO), ConnClosed, DialFailed, ProbeResult, LinkHealth.
+    Events() <-chan Event
+}
+```
+
+Engine events enter `core/path` through the agent event loop stamped with the injected `Clock`. Conformance tests verify: new connections follow updated decisions, `Close` closes the TUN side, `EnsurePaths` preserves live connections on kept paths, and `Migrate` returns `ErrUnsupported` before resumable-session support.
+
+### 3.5. Determinism and Simulation
+
+`core/sim` models candidate graphs and adversarial edge functions `(edge, time) → fail | latency | freeze`. Property tests over thousands of seeds verify:
+- **Bounded churn:** ≤ `N` path switches/hour under 10s–10m edge flapping.
+- **No deadlocks:** if any healthy path satisfies hard constraints, new connections never route to `failed`.
+- **Reaction time:** failover completes within §5.2 targets in simulated time.
+- **Exit stability:** healthy exits obey §4.7 pinning rules.
+
+---
+
+## 4. Path Engine (ADR-0022)
+
+### 4.1. Graph
+
+- **Vertices:** client (`me`), bucket entries, and non-entry nodes as logical identities without public IPs (or opaque prebuilt paths under §7).
+- **Edges:** `me → entry` (one edge per entry transport allowed by `Tactics`); `node ⇒ node` (logical inter-node edge whose underlying link transport is chosen by nodes, §6.3); `exit ⇒ destination_class` (exit capability per ROUTING §6.3).
+
+### 4.2. Measurement Sources
+
+| Source | Signal | Role |
+|---|---|---|
+| Live `mesh` traffic | Dial/handshake outcome, setup time, bytes, outer `TCP_INFO`, freezes | Primary user-facing signal |
+| End-to-end path probes | Light HTTP (`/generate_204`) to exit overlay address inside tunnel | Primary signal for idle paths (isolates path from target site noise) |
+| Active-path keepalives | Latency and liveness during idle periods | Detects silent path drops |
+| Node edge snapshots (§9) | Filtered prior quality for `node ⇒ node` edges | Prior only until client measures end-to-end |
+| Authority planner hints (ROUTING §8) | Candidate ordering per cohort | Hint only (ADR-0028) |
+
+### 4.3. Path Cost
+
+Per-class cost follows ROUTING §8.2 applied end-to-end: `rtt` (`p50`/`p95`), `jitter`, `loss`, `1 − success_lcb`, `freeze_rate`, `1/goodput`, `hop_penalty`, and `trust_penalty`.
+- **Windows and uncertainty:** EWMA for fast metrics, sliding quantiles (`1m`, `15m`, `24h`), Wilson lower bound (`success_lcb`, ROUTING §5.4). Untested paths carry an uncertainty penalty and cannot become primary until verified by an end-to-end probe.
+- **Per-network baselines:** `me → entry` baselines are keyed by a local network key (default gateway, SSID, entry-observed ASN); switching networks loads saved baselines or falls back to bundle/tactics priors.
+
+### 4.4. Hard Constraints
+
+Paths violating any constraint are excluded: class trust policy, required/forbidden exit tags, exit class capability (ROUTING §2, §8.2), `NeedsUDP`, class `MaxRTT`, `max_hops` (default 3; 4 only if permitted by policy), any `failed` segment, and nested protocol compatibility:
+
+| Outer (`me → entry`) \ Inner (`me → exit`) | TCP hop (VLESS, Trojan) | UDP hop (WG/AWG, Hysteria2) | App UDP (`NeedsUDP`) |
+|---|---|---|---|
+| VLESS + Reality (Vision) | yes | via XUDP (slow) | via XUDP |
+| VLESS + XHTTP | yes | via XUDP (slow) | via XUDP |
+| Hysteria2 | yes | yes | yes |
+| WG / AWG | yes | yes (watch MTU) | yes |
+| `naive` | yes | **no** | **no** |
+
+This matrix is data-driven (`Tactics`), not hardcoded.
+
+### 4.5. k-Path Selection
+
+Per class, compute k-shortest valid paths (Yen's algorithm), selecting 1 primary + 2–3 backups maximizing node-disjointness and first-edge transport diversity. Backups comprise a warm standby (§5.4) and cold candidates; recomputed on events (edge state change, new measurement, bundle update).
+
+### 4.6. Per-Connection Assignment
+
+`Decider.Route` routes each new connection in microseconds (no I/O) to the best healthy path for `(class, destination)`, where destination is `eTLD+1` (from sniff/`fakeip`) or IP prefix. Existing connections remain on their path until completion or `failed` transition (§5.1).
+
+### 4.7. Soft Exit Pinning
+
+Reachability takes priority over IP constancy:
+1. Each `eTLD+1` pins its exit for `T_pin` (default 30m, per-class parameter) while path quality stays above the class threshold.
+2. Speed upgrades may swap entry and transit freely, changing exit only for new destinations.
+3. **If the pinned exit becomes unreachable or drops below threshold, it is replaced immediately** (`explain` records `exit_unreachable`, `exit_below_threshold`, or `pin_expired`).
+4. Classes like `banking` may extend `T_pin`, still subject to rule 3.
+
+### 4.8. Upgrades and Flap Damping
+
+Upgrades require a ≥ 15% improvement sustained for ≥ 5m (`Tactics`), with a 10m minimum primary dwell time unless `suspect`/`failed`. Upgrades affect only new connections. Repeatedly failing paths incur exponential `hold_down` damping (ROUTING §5.4).
+
+### 4.9. `meshvpn explain`
+
+Outputs chosen path, `ReasonCode`, ranked alternatives with costs/penalties, and recent switch history for a destination or class.
+
+### 4.10. Authority Planner
+
+Authority plans (ROUTING §8) guide third-party subscriptions and serve as candidate hints for `meshvpn`; the native client validates them against `ClientView` policy (ADR-0009, ADR-0028).
+
+---
+
+## 5. Continuous Readiness Model (ADR-0024)
+
+### 5.1. Path States
+
+```
+            suspicion (§5.2)                        confirmed / hard failure
+ healthy ───────────────────────► suspect ──────────────────────────────────► failed
+    ▲                                │ probe ok, signal cleared                  │ probe ok
+    │                                ▼                                           │
+    └────── stability window ◄── recovering ◄────────────────────────────────────┘
+```
+
+- **`suspect`:** new connections route immediately to standby; a confirming probe runs in parallel while live connections stay open.
+- **`failed`:** live connections on the path are closed via `Dataplane.Close` (sticky classes like `gaming` apply class-specific close policy); excluded from routing; probed with exponential backoff.
+- **`recovering`:** returns to `healthy` only after a stability window (lengthened on repeated flaps).
+- State is tracked per **path** and per **edge**: failing `me → entry` marks all paths sharing that first edge as `suspect`.
+
+### 5.2. Signals and Targets
+
+| Signal | Source | Target |
+|---|---|---|
+| Hard failure (RST, handshake error, ICMP unreachable, connect timeout) | Dial in `mesh` | New connections on standby: **p95 ≤ 1s** |
+| Outer TCP freeze during active send | Outer socket `TCP_INFO`: unacked bytes & zero ACK progress > `max(3·srtt, 500ms)` with growing retransmits | Diagnosis: **p95 ≤ 2s**, then close path connections |
+| Idle freeze | No active payload | Jittered keepalive on active path |
+| Inner stream freeze (no `TCP_INFO`) | No peer bytes for `T_freeze` (3–6s, ROUTING §5.2) | Trigger confirming probe |
+| Latency spike / better path | Probes, keepalives, sliding windows | Upgrade at ≥ 15% gain over ≥ 5m |
+
+End-to-end interruption acceptance on `sni-block`, `ip-block`, and `freeze-tcp` in `lab/meter`: short requests **p95 ≤ 3s, max ≤ 5s**; zero deadlocks in simulation.
+
+### 5.3. Freeze Detection and Failure Classification
+
+Uses ROUTING §5.2–5.3 (`ip_block`, `sni_block`, `volume_freeze`, `udp_blackhole`, `throttle`): `sni_block` triggers a different transport on the same entry; `ip_block` switches entries; `volume_freeze` shifts to short-lived connection pools (XHTTP packet-up) or another entry. Unanswered application destinations (e.g. dead peers) alone do not mark a path `suspect`—deep confirming probes resolve ambiguity.
+
+### 5.4. Warm Standby
+
+Maintains one pre-warmed connection per standby **entry** (live H2/H3 for XHTTP, mux session for Reality, recent UDP handshake) with jittered keepalives and periodic deep probes (≥ 64 KB) to detect post-handshake volume freezes. Configurable via `Tactics`.
+
+### 5.5. Probe Budget
+
+To evade DPI rate/enumeration detectors (ROUTING §10.2):
+- Probe idle paths inside already-open entry mux sessions rather than fresh TLS handshakes whenever possible.
+- Limit new non-active/non-warm TLS handshakes per entry (`≤ 1` per N minutes), max 2 concurrent TLS handshakes per SNI, staggered 250–500 ms on startup/failover, with ±30% jitter and exponential backoff on `failed`.
+- Probe only entries listed in `ClientView` (never scan/enumerate).
+
+### 5.6. Startup and Network Change
+
+1. Enable OS kill switch (§11) before any network I/O.
+2. Load `ClientView` and network-keyed baselines (§4.3).
+3. Stagger first-edge candidates (prior network success → `Tactics` → plan hints); promote first working path and probe backups within budget.
+4. On OS network-change events, reload baselines and close live connections whose first edge is unreachable.
+
+### 5.7. Measurement Privacy
+
+Destination baselines (`eTLD+1`, never URL paths) remain **device-local**, expire automatically (default 7 days for destinations, 30 days for edges/paths), and are never transmitted externally. Network telemetry (if enabled later) requires cohort aggregation and k-anonymity (ROUTING §7).
+
+---
+
+## 6. Multi-Hop Paths
+
+### 6.1. Path Composition
+
+A client path combines `(me → entry transport)` chosen by the client with a `(node sequence)` whose inter-node link transports are chosen autonomously by the nodes (§6.3).
+
+### 6.2. Logical Overlay Addressing for Next Hop
+
+To ensure client chains traverse measured inter-node links rather than bypassing them over the public internet:
+- Non-entry nodes expose a separate **overlay inbound** bound only to their overlay IP, with distinct TLS/Reality keys accepting non-entry credentials only on that inbound (§7.2).
+- The client's inner hop targets `exit_overlay:port`.
+- The entry/transit node routes `exit_overlay` over its active measured `node ⇒ node` link outbound.
+- **Open-proxy guard:** node config compilation restricts overlay routing strictly to node overlay IPs and client ports, sending all other private ranges to `blackhole` (ADR-0015).
+
+### 6.3. Node-Managed Links
+
+Nodes continuously measure `node ⇒ node` links across eligible transports and maintain primary/backup link outbounds locally using §5 readiness rules, publishing only aggregate edge quality in snapshots (§9).
+
+### 6.4. Per-Hop Credentials
+
+`cred_N` is node-scoped (CONTROL_PLANE §5.1); clients receive credentials for their authorized hops sealed to their device key (`purpose = "device-creds"`, ADR-0020). Each node observes only its own `uid_N`.
+
+### 6.5. Device Revocation
+
+Revocations propagate to all nodes holding the user/device slots (`entry` and `exit`/`transit`). `entry` enforcement blocks access immediately because internal overlay inbounds are unreachable without an entry hop; ADR-0015 session-kill limits on shared/UDP transports apply per hop.
+
+---
+
+## 7. Node Roles and Topology Visibility
+
+Network topology uses **need-to-know isolation**:
+- **Non-entry isolation:** clients never receive public IPs or transports for non-entry nodes; inner hops address logical overlay IDs (§6.2).
+- **Bucketed entries:** entry public IPs and credentials are partitioned into client buckets (ROUTING §11), never exposed network-wide.
+- **Address role separation:** IPs are strictly typed as `ingress` (bucket clients), `link` (overlay neighbors), `egress` (destination traffic), or `overlay` (internal). Addresses only move toward greater exposure; former `egress` IPs never become `ingress`.
+- **Inbound-scoped credentials:** `installed_set` is bound per inbound so internal credentials are rejected on public ports.
+- **Filtered snapshots:** clients receive filtered edge estimates (or opaque prebuilt path tokens with costs), never raw node-signed edge snapshots (§9).
+- **Authenticated enrollment:** open self-registration is disabled; Sybil cost equals authorized user provisioning.
+
+`ClientView` and `core/path` support both logical subgraph routing (client builds paths from filtered logical nodes/edges) and opaque precomputed path tokens.
+
+---
+
+## 8. Multi-Hop Visibility Boundaries
+
+On `client → entry S5 → exit S2 → site` (with inner TLS/VLESS to `S2_overlay:port`):
+- **On-path censor:** sees only `client ↔ S5` (SNI/timing/volume), never `S2` or destination.
+- **Entry `S5`:** sees client IP, `uid_S5`, and inner target `S2_overlay:port`, never destination site or inner TLS payload.
+- **Exit `S2`:** sees `S5` overlay source, `uid_S2`, and destination site, never client IP.
+- **Network owner/authorities:** can correlate `uid_N` to `user_id` via `pseudo_secret`.
+
+MeshVPN guarantees censorship resistance and inter-node separation of knowledge, not Tor-grade anonymity against a global passive adversary or the network operator.
+
+---
+
+## 9. Edge Snapshots
+
+Nodes measure overlay neighbor edges and emit signed soft-state snapshots `{edge, rtt, loss, goodput, freeze, window}` with TTL (expired snapshots are ignored). Raw snapshots stay on nodes/authorities; devices receive filtered views in `ClientView` (§10) as priors for unprobed paths (§4.2). Metrics for edges touching untrusted nodes are taken solely from the trusted peer (ROUTING §6, ADR-0009).
+
+---
+
+## 10. Network Bundle and Bootstrap (ADR-0027)
+
+`NetworkBundle` delivers signed state (`Trust Chain` AUMs + `Config Log` ops + edge snapshots + sealed `device-creds`) over **any untrusted channel**: inside an active tunnel, node caches, CDN mirrors, local files, or offline QR codes.
+- **Verification and rollback protection:** clients verify the chain from their pinned `network_id`, check `bundle:issue` authorization on the pre-computed `ClientView` (because device slices omit other buckets' nodes), discard expired soft state (`spec/bundle/README.md`), and reject bundles older than local chain head / op vector.
+- **Staleness alert:** `meshvpn status` warns when bundle age exceeds `Tactics.SoftExpiryMs` (distinct from third-party subscription `soft_expiry`, CONTROL_PLANE §5.2).
+- **Enroll:** `meshvpn enroll <file | URL | QR>` (device generates keypair locally; private key never leaves device). In MVP, `meshctl device add` produces the bundle + sealed credentials directly; `Invite`/`DeviceEnroll` + `UserToken` integrate post-MVP without wire-format changes.
+
+---
+
+## 11. Kill Switch, DNS, IPv6, and Platform Behavior
+
+### 11.1. Linux Kill Switch
+
+- Owned by the agent via a dedicated **`nftables` table** (`inet meshvpn_client`), installed **before** any network I/O, surviving process crash (`SIGKILL`), and removed only by explicit `meshvpn down`.
+- **Permitted:** TUN interface (`mvtun0`), loopback, `fwmark`-tagged engine sockets to `ClientView` entry `IP:port/proto` literals, DHCP/ND, configurable LAN/inbound-replies policy. All other IPv4/IPv6 traffic is `drop`ped.
+- Entry updates apply via atomic `nft` transactions before dialing; `fwmark` policy routing prevents routing loops.
+
+### 11.2. DNS
+
+- Tunnel-only: engine `fakeip` handles domain rules; real resolution uses upstream DNS (`--dns`, default `1.1.1.1` TCP over `mesh`).
+- Linux `nat output` DNATs host port-53 queries (except loopback/marked sockets) to `198.18.0.3` inside TUN; `postrouting` drops any redirected packet not exiting via TUN (fail-closed on crash). Port 853 (DoT) outside TUN is dropped; `systemd-resolved` receives `~.` on `mvtun0` without modifying `/etc/resolv.conf`.
+- Entry endpoints use IP literals so connecting never requires DNS.
+
+### 11.3. IPv6
+
+Tunneled only when the selected exit supports IPv6 in `ClientView`; otherwise blocked at the kill switch (dropping all IPv6 except ND/DHCPv6 and returning empty AAAA responses when `ipv4_only` is active) to prevent leaks.
+
+### 11.4. Bootstrap Under Kill Switch
+
+If all entries fail, the client enters `no_path` with the kill switch locked and prompts for an out-of-band bundle import (`meshvpn enroll --update <file>`), or explicit user-authorized single-host mirror fetch.
+
+### 11.5. Windows Platform (`client/platform/windows`)
+
+Implements the same `platform.Session` lifecycle (`Lock → Attach → Detach → Unlock`, `Down` cleanup):
+- **TUN:** `wintun` managed via `sing-tun`.
+- **Kill switch:** persistent **WFP** provider and sublayer at maximum weight across ALE connect/recv-accept v4/v6 layers: loopback → TUN LUID → `meshvpn.exe` ALE app ID + entry `IP:port/proto` → block DNS (`53`/`853`) off-TUN (suppressing Smart Multi-Homed Name Resolution) → DHCP/ND → LAN → block all other outbound (and inbound unless `--inbound-replies`). Persistent filters survive crashes and reboots until service takeover (single atomic WFP transaction) or `meshvpn down`.
+- **Routing:** without `fwmark`, entry sockets bypass TUN via `/32` routes on the physical gateway (persisted in `%ProgramData%\MeshVPN\routes.json` before attach and removed on `down`), while `0.0.0.0/1` and `128.0.0.0/1` route into TUN.
+- **DNS & Service:** TUN sets static DNS `198.18.0.3` (`netsh`, metric 1, `register=none`). `meshvpn service install|uninstall|start|stop` runs as a Windows Service with auto-restart (5s).
+- **Current limitations:** geo-split (`--geo-split`) is not yet supported on Windows (returns error); gateway changes require restart (fail-closed); IPv6 entries are unsupported.
+
+### 11.6. Geo-Split Routing (Linux)
+
+Routes domestic traffic directly over the physical interface to prevent VPN exit IP bans on domestic services (enabled by default; disable with `--geo-split=false`):
+- **Engine (`TUNConfig.GeoSplit`):** `sniff` → `hijack-dns` (53) → port 853 forced to `mesh` → `rule_set [geo-ip, geo-domain]` → `geo-direct` (`direct` outbound with `routing_mark 0x4d57`); `final` → `mesh`.
+- **Routing & kill switch:** `fwmark 0x4d57 lookup main` (priority `0x4d56 - 2`, configurable via `--geo-mark`) bypasses TUN; only `CAP_NET_ADMIN` processes can set `SO_MARK`. `nftables` allows `0x4d57` IPv4 outbound and port-53 UDP to `--geo-dns` (default `77.88.8.8`), dropping 853/other resolvers and preserving IPv6 block.
+- **Lists & reload (`client/engine/geosplit`):** embedded `ru-cidr.txt` (RIPE NCC `RU` delegations) and `ru-domains.txt` (punycode-normalized suffixes), overridable via `--geo-dir` (`/etc/meshvpn/geo`). `SIGHUP` (`systemctl reload meshvpn`) validates and atomically updates `/run/meshvpn/geo` without dropping the tunnel (invalid lists keep prior rules active).
+
+---
+
+## 12. CLI and Packaging
+
+| Command | Action |
+|---|---|
+| `meshvpn up [--view <file> \| --paths <file>]` | Enable kill switch → TUN → engine → path selection (`--view`/`--paths` for local/debug configs) |
+| `meshvpn down` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN |
+| `meshvpn status [--json]` | Active per-class paths, states, entry/exit, bundle age, probe budget |
+| `meshvpn explain [dest \| class] [--json]` | Path selection rationale, alternatives, switch history (§4.9) |
+| `meshvpn enroll <file \| URL \| QR>` | Enroll device and store sealed credentials; `--update <file>` imports a new bundle |
+
+Distributed as a single signed binary (`meshvpn`) + `systemd` unit (`client/packaging/systemd/meshvpn.service`, `Type=notify`, `Restart=on-failure`, invoking `meshvpn down` on `ExecStopPost` only on clean exit).
+
+### 12.1. Linux `up` / `down` Sequence (`client/platform/linux/session`)
+
+1. **Lock:** install `inet meshvpn_client` (`0x4d56` entry mark, optional `0x4d57` geo-direct, LAN/DHCP/ND, `--inbound-replies`).
+2. **Engine:** bring up `mvtun0` (`198.18.0.1/29`, system stack, `auto_route=false`) with `routing_mark` on first hops; `mesh` rejects traffic (`no-path`) until paths load.
+3. **Paths:** push initial `PathSpec` list into `Dataplane`.
+4. **Attach:** install `not fwmark 0x4d56 → table 0x4d56 → default dev mvtun0` and DNS (`nat` DNAT to `198.18.0.3` + optional `systemd-resolved`).
+5. **Notify:** signal `READY=1` to systemd.
+
+Shutdown (`SIGTERM`/`SIGINT`) reverses steps 4 → 2 → 1 (removing routes/DNS while kill switch remains active, stopping engine, then removing kill switch). Any error or `SIGKILL` leaves the kill switch armed (fail-closed) until restart or `meshvpn down`.
+
+---
+
+## 13. Design Hook: Resumable Sessions (`Migrate`)
+
+Long-lived TCP/WebSocket/UDP flows survive path switches (provided the exit survives) via a resumable client↔exit session layer (`session_id`, `seq`, `ack`, bidirectional unacked buffers) integrated with `Dataplane.Migrate(conn, to)` and soft exit pinning (§4.7). Until implemented, `Migrate` returns `ErrUnsupported` and `core/path` falls back to `Dataplane.Close`.

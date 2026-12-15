@@ -1,0 +1,39 @@
+# Private data: server inventory, secrets, legacy originals. NEVER commit.
+/.private/
+*.private.*
+*.secret
+*.key
+*.pem
+.env
+.env.*
+
+# Build output
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Local tooling
+/.cache/
+/.tools/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Lab runtime state
+/lab/run/
+
+# Editor/assistant local state and scratch worktrees
+/.claude/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Maintainer-local notes (not published)
+/TASKS.md
+/CLAUDE.local.md
+/AGENTS.local.md

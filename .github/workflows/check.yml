@@ -1,0 +1,29 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache: true
+      - name: Install tools
+        run: make tools
+      - name: Quick check (pull requests and pushes)
+        if: github.event_name != 'schedule'
+        run: PATH="$PWD/.tools:$PATH" make check-quick
+      - name: Full check (nightly)
+        if: github.event_name == 'schedule'
+        run: PATH="$PWD/.tools:$PATH" make check

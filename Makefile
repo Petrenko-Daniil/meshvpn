@@ -1,0 +1,124 @@
+# MeshVPN workspace Makefile. Run `make help`.
+
+SHELL     := bash
+MODULES   := spec core engine client lab
+TOOLS_DIR := $(CURDIR)/.tools
+BIN_DIR   := $(CURDIR)/bin
+GO        ?= go
+
+GITLEAKS_VERSION      ?= v8.30.1
+GOLANGCI_LINT_VERSION ?= v2.16.0
+BUF_VERSION           ?= v1.76.0
+
+# Build tags per profile of the meshbox engine (engine/README.md, ADR-0023).
+CLIENT_TAGS := with_utls,with_quic,with_xhttp
+SERVER_TAGS := with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor
+AWG_TAGS    := with_wireguard,with_awg,with_gvisor
+FULL_TAGS   := with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor,with_lx_chain
+ENGINE_TAGS := $(FULL_TAGS)
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+LDFLAGS := -s -w -X meshvpn.local/core/internal/version.Version=$(VERSION) \
+           -X meshvpn.local/core/internal/version.Commit=$(COMMIT)
+
+export PATH := $(TOOLS_DIR):$(PATH)
+
+
+.PHONY: vectors-check hooks-test engine-src
+.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build clean \
+        $(addprefix test-,$(MODULES))
+
+help: ## Show targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n",$$1,$$2}'
+
+hooks: ## Enable repository git hooks (umbrella and submodules)
+	git config core.hooksPath .githooks
+	git submodule foreach --quiet 'git config core.hooksPath .githooks'
+	@echo "hooks enabled: $$(git config core.hooksPath)"
+
+tools: ## Install dev tools into ./.tools
+	GOBIN=$(TOOLS_DIR) $(GO) install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
+	GOBIN=$(TOOLS_DIR) $(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	GOBIN=$(TOOLS_DIR) $(GO) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+
+check: fmt-check vet lint test secrets vectors-check hooks-test ## Everything CI would run
+
+check-quick: ## Like check, but tests run with -short (pathsim at 1/10 of the seeds): for iterations
+	@$(MAKE) --no-print-directory check TESTFLAGS=-short
+
+# Test runs from all worktrees queue on one lock instead of competing for the CPU:
+# five parallel `pathsim -race` runs made each one several times slower.
+TEST_LOCK ?= /tmp/meshvpn-test.lock
+LOCKED = flock $(TEST_LOCK)
+TESTFLAGS ?=
+
+engine-src: ## Fetch the pinned engine sources (sing-box-lx) once
+	@engine/third_party/fetch.sh
+
+hooks-test: ## Test git hook rules in a temporary repository
+	@tools/test-hooks.sh
+
+vectors-check: ## Regenerate reference vectors and fail if any differ
+	@tools/vectors-check.sh
+
+# Build tags per module: sets `tags` inside the per-module shell loops.
+MODTAGS = tags=; if [ "$$m" = client ]; then tags='$(CLIENT_TAGS)'; elif [ "$$m" = engine ]; then tags='$(ENGINE_TAGS)'; fi
+
+# Go files of a module, without fetched third-party sources.
+GOFILES = find . -path ./third_party -prune -o -name '*.go' -print0
+
+fmt: ## Format Go code
+	@for m in $(MODULES); do (cd $$m && $(GOFILES) | xargs -0 -r gofmt -s -w); done
+
+fmt-check:
+	@out=$$(for m in $(MODULES); do (cd $$m && $(GOFILES) | xargs -0 -r gofmt -s -l); done); \
+	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+vet: engine-src ## go vet all modules
+	@for m in $(MODULES); do echo "vet $$m"; $(MODTAGS); (cd $$m && $(GO) vet -tags "$$tags" ./...) || exit 1; done
+
+lint: engine-src ## golangci-lint (skipped if not installed)
+	@if command -v golangci-lint >/dev/null; then \
+	  for m in $(MODULES); do echo "lint $$m"; $(MODTAGS); (cd $$m && golangci-lint run --config $(CURDIR)/.golangci.yml --build-tags "$$tags" ./...) || exit 1; done; \
+	else echo "lint: golangci-lint not installed (make tools), skipped"; fi
+
+test: $(addprefix test-,$(MODULES)) ## Run all tests
+
+$(addprefix test-,$(filter-out client engine,$(MODULES))): test-%:
+	@echo "test $*"; cd $* && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) ./...
+
+# Vision inside sing-vmess trips Go's -race checkptr on unsafe slice->bytes.Reader
+# conversion, so TestVision* runs separately with checkptr disabled (like TestXray*).
+test-engine: engine-src
+	@echo "test engine"; cd engine && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(ENGINE_TAGS)' -skip '^TestVision' ./...
+	@echo "test engine: Vision"; cd engine && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(ENGINE_TAGS)' -gcflags=all=-d=checkptr=0 -run '^TestVision' ./meshbox/
+
+# Client tests run with the engine tags. The Xray conformance tests
+# (client/engine/xray*_test.go) run separately against a pinned local Xray
+# (tools/fetch-xray.sh) and skip, with a message, only when it cannot be
+# fetched. Vision trips checkptr inside sing-vmess, so only that run turns
+# checkptr off.
+test-client: engine-src
+	@echo "test client"; cd client && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' -skip '^TestXray' ./...
+	@echo "test client: Xray conformance"; \
+	if xray=$$(tools/fetch-xray.sh); then export MESHVPN_XRAY="$$xray"; \
+	else echo "test client: WARNING: Xray unavailable (offline?), the Xray conformance tests skip"; fi; \
+	cd client && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' -gcflags=all=-d=checkptr=0 -run '^TestXray' -v ./engine/
+
+secrets: ## Scan git history (gitleaks) and tracked files (private denylist)
+	@if command -v gitleaks >/dev/null; then gitleaks git --no-banner --redact --config .gitleaks.toml . ; \
+	else echo "secrets: gitleaks not installed (make tools), skipped"; fi
+	@if [ -f .private/denylist.txt ]; then \
+	  if git ls-files -z | xargs -0 grep -F -l -f <(grep -vE '^\s*(#|$$)' .private/denylist.txt) 2>/dev/null; then \
+	    echo "secrets: tracked files contain private literals (see above)"; exit 1; fi; fi
+
+build: engine-src ## Build binaries for linux/amd64 and windows/amd64 into ./bin
+	@mkdir -p $(BIN_DIR)
+	cd core   && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/...
+	cd client && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/...
+	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/meshctl
+	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/...
+
+clean: ## Remove build output
+	rm -rf $(BIN_DIR)
