@@ -77,12 +77,12 @@ network:write   — global network settings
 log:checkpoint  — sign Config Log checkpoints (§4.9)
 bundle:issue    — sign ClientView bundles for devices (spec/bundle, ADR-0027)
 awg:lease       — allocate and release AmneziaWG address leases (ADR-0018, ADR-0030)
-res:write       — create, update and revoke resources (proposed, ADR-0032)
-res:lease       — assign and release resource seats (proposed, ADR-0032)
-res:policy      — resource policies and quota pools (proposed, ADR-0033)
+res:write       — create, update and revoke resources (ADR-0032)
+res:lease       — assign and release resource seats (ADR-0032)
+res:policy      — resource policies and quota pools (ADR-0033)
 ```
 
-Proposed qualifier `@own` (ADR-0033 §5): a `res:*` scope written as `res:write@own`, `res:lease@own`
+Qualifier `@own` (ADR-0033 §5): a `res:*` scope written as `res:write@own`, `res:lease@own`
 or `res:policy@own` applies only to entities whose immutable `creator_key` is the author's key
 (`spec/oplog/README.md` §5.2).
 
@@ -361,9 +361,9 @@ Chain            { entry (node_id), exit (node_id), status }
 Open points for the ADR: per-endpoint chains (several exits per entry) need a binding from `EntryPoint` to
 `CandidatePath` in `ClientView`; transit hops (`max_hops` 3) need route labels (ROUTING §9).
 
-### 4.6a. Resources, Seats and Policies (Proposed)
+### 4.6a. Resources, Seats and Policies
 
-Limited resources not operated by the network — third-party VPN subscriptions first — are proposed in [ADR-0032](adr/0032-external-subscriptions.md); groups, policies and quota pacing in [ADR-0033](adr/0033-policy-groups-quotas.md); the admin product that drives them in [ADR-0034](adr/0034-admin-product-and-extensions.md). Wire schemas: `spec/oplog/README.md` §5, §5.2, §5.3, `spec/extsub/README.md`, `spec/bundle/README.md` §4.2, §5.3 (`v0-draft`, vectors pending).
+Limited resources not operated by the network — third-party VPN subscriptions first — are defined in [ADR-0032](adr/0032-external-subscriptions.md); groups, policies and quota pacing in [ADR-0033](adr/0033-policy-groups-quotas.md); the admin product that drives them is proposed in [ADR-0034](adr/0034-admin-product-and-extensions.md). Wire schemas: `spec/oplog/README.md` §5, §5.2, §5.3, `spec/extsub/README.md`, `spec/bundle/README.md` §4.2, §5.3 (`v0-draft`, vectors pending).
 
 ```
 Resource        { kind (ext_sub|node_traffic), label, provider, tags[], delivery (gateway|direct),
