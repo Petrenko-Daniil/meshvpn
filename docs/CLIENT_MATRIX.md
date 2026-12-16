@@ -2,7 +2,7 @@
 
 > **Status:** v0-draft (GitHub issue #13). Verification layer 5 of [ADR-0002](adr/0002-verification-first.md). Related: [CLIENT.md](CLIENT.md), [ENGINE.md](ENGINE.md), [ADR-0031](adr/0031-authority-sync-v1.md), [core/compile/sub.go](../core/compile/sub.go), [spec/proto/authority/README.md](../spec/proto/authority/README.md).
 >
-> **Verification disclaimer:** Every support cell below is **`expected` (`exp:`)**, compiled from public documentation and changelogs as of the author's knowledge. **No cell is `verified` (`ver:`) yet.** All entries must be verified in `lab/compat` or on physical devices before MVP acceptance.
+> **Verification disclaimer:** Most support cells below remain **`expected` (`exp:`)**, compiled from public documentation and changelogs. Cells marked **`verified` (`ver:`)** were verified in `lab/compat` headless core runs against an in-process `meshbox` node on loopback (date and core version noted per cell). GUI apps and device flows still require manual/device verification before MVP acceptance.
 
 ---
 
@@ -21,7 +21,7 @@
 
 ## 2. Client Compatibility Matrix
 
-**Legend:** `exp:` = expected from public docs/changelogs (unverified); `ver:` = verified in lab/device test (none yet). XHTTP modes: `su` = `stream-up`, `pu` = `packet-up`, `so` = `stream-one`. Imports list only *our* emitted formats (`sub-b64`, `link`, `json`, `.conf`).
+**Legend:** `exp:` = expected from public docs/changelogs (unverified); `ver:` = verified in lab/device test. XHTTP modes: `su` = `stream-up`, `pu` = `packet-up`, `so` = `stream-one`. Imports list only *our* emitted formats (`sub-b64`, `link`, `json`, `.conf`).
 
 ### 2.1. Android
 
@@ -52,7 +52,7 @@
 | **v2rayN** | Xray-core + sing-box (+ Hy2) | `sub-b64`, `link`, `json`\* | `exp: yes` | `exp: yes` (`su`/`pu`/`so` on Xray) | `exp: yes` (salamander, `pinSHA256` in v7.x) | `exp: no` (WG only) | [S1],[S12] |
 | **Hiddify** | sing-box (`hiddify-sing-box`) | `sub-b64`, `link`, `json`\* | `exp: yes` | `exp: partial` (fork XHTTP; modes to verify) | `exp: partial` (salamander; pin depends on base) | `exp: partial` (`v1` via JSON/URI, no `.conf`; `v2` unconfirmed) | [S6] |
 | **NekoRay / Throne** | sing-box (fork; Throne active) | `sub-b64`, `link`, `json`\* | `exp: yes` | `exp: partial` (no in NekoRay; patched in Throne, verify) | `exp: partial` (salamander; pin depends on build) | `exp: no` | [S2],[S13] |
-| **sing-box** | sing-box (upstream) | `json`\* (full profile only) | `exp: yes` | `exp: no` (schema error on `xhttp`) | `exp: partial` (salamander; SPKI pin `≥ 1.13`) | `exp: no` (WG only) | [S2] |
+| **sing-box** | sing-box (upstream) | `json`\* (full profile only) | `ver: yes` (`v1.14.9`, 2026-12-16, `lab/compat` w/ `tun`→`mixed`) | `ver: no` (`v1.14.9`, 2026-12-16, rejects `type:xhttp`) | `ver: partial` (`v1.14.9`, 2026-12-16, SPKI pin ok; no salamander) | `exp: no` (WG only) | [S2] |
 | **Clash Verge Rev / mihomo** | mihomo | **none in MVP** (YAML only) | `exp: yes` (YAML) | `exp: partial` (YAML; modes to verify) | `exp: yes` (YAML: salamander + `fingerprint`) | `exp: partial` (YAML `amnezia-wg-option`: `v1`, `v2` to verify) | [S3],[S14] |
 | **AmneziaVPN** | own (`amneziawg-go`) + Xray | `.conf`, `link` (`vless://`) | `exp: yes` | `exp: partial` (via bundled Xray) | `exp: no` | `exp: yes` (`v1`, `v2`) | [S7] |
 
@@ -108,13 +108,13 @@
 
 Run pinned upstream core binaries inside `lab/compat` against a real `meshd` (`meshbox`) entry → exit test stand using outputs generated directly by `compile.Subscribe`:
 
-| Core binary | Subscription input | Automated checks |
-|---|---|---|
-| `xray` (pinned `v25.x` / `v26.x`) | Parsed `links` (`vless://`, `hysteria2://`) and future `format=xray` | VLESS REALITY Vision, XHTTP (`stream-up`, `packet-up`, `stream-one`), native Hy2 (`pinSHA256`); TCP + UDP + `/generate_204`; grace rotation (`c_grace`, timer `s`); revocation (`KillSessions ≤ 2 s`). |
-| `sing-box` (pinned `≥ 1.13.0`) | `format=singbox` (wrapped profile, no `xhttp`) | VLESS REALITY Vision, Hysteria2 with SPKI pin (`certificate_public_key_sha256`); strict JSON decode pass; revocation `≤ 2 s`. Negative test: verify `xhttp` rejection if accidentally emitted. |
-| `hysteria` CLI (pinned v2) | `links` `hysteria2://` URI | Verify exact `pinSHA256` colonless-hex acceptance without `insecure=1` and rejection on wrong pin. |
-| `amneziawg-go` / kernel AWG | `format=awg` `.conf` | Handshake with v1.0 `Jc..H4`, dual-stack v4/v6 routing, `MTU`, `c_d_grace` dual-peer overlap, revocation teardown. |
-| `mihomo` (pinned `≥ 1.19`) | Post-MVP `format=clash` (MVP: fixture sanity only) | Validate YAML parse + Vision, XHTTP, Hy2 `fingerprint`, AWG `amnezia-wg-option`. |
+| Core binary | Subscription input | Automated checks | Latest `lab/compat` status |
+|---|---|---|---|
+| `xray` (pinned `v25.x` / `v26.x`) | Parsed `links` (`vless://`, `hysteria2://`) and future `format=xray` | VLESS REALITY Vision, XHTTP (`stream-up`, `packet-up`, `stream-one`), native Hy2 (`pinSHA256`); TCP + UDP + `/generate_204`; grace rotation (`c_grace`, timer `s`); revocation (`KillSessions ≤ 2 s`). | **Partial (`xray v26.11.9`, 2026-12-16):** `ver: yes` for Vision, XHTTP (`su`, `pu`), native Hy2 (`pinSHA256`), and wrong-pin rejection over TCP HTTP probe. Not yet tested: `stream-one` (unsupported in `core/node`), UDP, grace rotation, revocation. |
+| `sing-box` (pinned `≥ 1.13.0`) | `format=singbox` (wrapped profile, no `xhttp`) | VLESS REALITY Vision, Hysteria2 with SPKI pin (`certificate_public_key_sha256`); strict JSON decode pass; revocation `≤ 2 s`. Negative test: verify `xhttp` rejection if accidentally emitted. | **Partial (`sing-box v1.14.9`, 2026-12-16):** `ver: yes` for strict JSON `check`, Vision, Hysteria2 SPKI pin (with `tun`→`mixed`), and negative `xhttp` rejection. Not yet tested: revocation `≤ 2 s`. |
+| `hysteria` CLI (pinned v2) | `links` `hysteria2://` URI | Verify exact `pinSHA256` colonless-hex acceptance without `insecure=1` and rejection on wrong pin. | **Failed (`hysteria v2.14.1`, 2026-12-16):** wrong-pin rejected, but positive connection failed (`x509: certificate relies on legacy Common Name field, use SANs instead` on `server/keys` self-signed `hy2.crt` without SANs / `insecure=1`). |
+| `amneziawg-go` / kernel AWG | `format=awg` `.conf` | Handshake with v1.0 `Jc..H4`, dual-stack v4/v6 routing, `MTU`, `c_d_grace` dual-peer overlap, revocation teardown. | Unverified (`exp`). |
+| `mihomo` (pinned `≥ 1.19`) | Post-MVP `format=clash` (MVP: fixture sanity only) | Validate YAML parse + Vision, XHTTP, Hy2 `fingerprint`, AWG `amnezia-wg-option`. | Unverified (`exp`). |
 
 ### 5.2. Manual Device Checks (Pre-Release Release Gate)
 
