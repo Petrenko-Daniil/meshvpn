@@ -287,9 +287,9 @@ type Delegation struct {
 | Author | Allowed Scopes | Typical Operations |
 |---|---|---|
 | Trust-chain `root` / `admin` / `service` (or delegated `session`) | Granted scopes | All administrative mutations |
-| **Authority** (v1: own **issuer key** — chain key, role `service`, weight 0, scopes `awg:lease` and `bundle:issue`, separate from `Node.sign_key`; post-MVP: node signing key for `devices:enroll`, `devices:rekey`, `nodes:enroll`) | `awg:lease`, `bundle:issue` (v1); post-MVP fixed narrow set: `devices:enroll` (requires valid `Invite` in `Deps`), `devices:rekey` (signed by old device key), `nodes:enroll` (valid node `Invite`) | AWG address leases and bundle issuance (v1); post-MVP enrollment and device rekey |
+| **Authority** (v1: own **issuer key** — chain key, role `service`, weight 0, scopes `awg:lease` and `bundle:issue`, plus `res:lease` while it is a resource's `allocator_node`, separate from `Node.sign_key`; post-MVP: node signing key for `devices:enroll`, `devices:rekey`, `nodes:enroll`) | `awg:lease`, `bundle:issue`, `res:lease` for an `allocator_node` (v1); post-MVP fixed narrow set: `devices:enroll` (requires valid `Invite` in `Deps`), `devices:rekey` (signed by old device key), `nodes:enroll` (valid node `Invite`) | AWG address leases and bundle issuance (v1); post-MVP enrollment and device rekey |
 
-In v1 an authority signs ops and bundles with its own **issuer key**: a Trust Chain key of role `service`, weight 0, and scopes exactly `awg:lease` and `bundle:issue`, added by `root` via `AddKey` and separate from `Node.sign_key` (`spec/proto/authority/README.md` §2.4). Revoking an authority revokes its issuer key with `RemoveKey` (`forward` for planned decommission, `full` on compromise) together with `Revoke(node)`.
+In v1 an authority signs ops and bundles with its own **issuer key**: a Trust Chain key of role `service`, weight 0, and scopes exactly `awg:lease` and `bundle:issue` (plus `res:lease` while it is the `allocator_node` of a resource, `spec/oplog/README.md` §5.2), added by `root` via `AddKey` and separate from `Node.sign_key` (`spec/proto/authority/README.md` §2.4). Revoking an authority revokes its issuer key with `RemoveKey` (`forward` for planned decommission, `full` on compromise) together with `Revoke(node)`.
 
 Regular nodes and user devices are **not** Config Log authors; their status reports use State Gossip (§6), keeping the version vector small.
 
@@ -363,7 +363,7 @@ Open points for the ADR: per-endpoint chains (several exits per entry) need a bi
 
 ### 4.6a. Resources, Seats and Policies
 
-Limited resources not operated by the network — third-party VPN subscriptions first — are defined in [ADR-0032](adr/0032-external-subscriptions.md); groups, policies and quota pacing in [ADR-0033](adr/0033-policy-groups-quotas.md); the admin product that drives them is proposed in [ADR-0034](adr/0034-admin-product-and-extensions.md). Wire schemas: `spec/oplog/README.md` §5, §5.2, §5.3, `spec/extsub/README.md`, `spec/bundle/README.md` §4.2, §5.3 (`v0-draft`, vectors pending).
+Limited resources not operated by the network — third-party VPN subscriptions first — are defined in [ADR-0032](adr/0032-external-subscriptions.md); groups, policies and quota pacing in [ADR-0033](adr/0033-policy-groups-quotas.md); the admin product that drives them is proposed in [ADR-0034](adr/0034-admin-product-and-extensions.md). Wire schemas: `spec/oplog/README.md` §5, §5.2, §5.3, `spec/extsub/README.md`, `spec/bundle/README.md` §4.2, §5.3 (`v0-draft`); the seat projection (one current epoch per seat, sticky holder, cooldown, per-seat source budget) is `spec/oplog/README.md` §5.4.
 
 ```
 Resource        { kind (ext_sub|node_traffic), label, provider, tags[], delivery (gateway|direct),
