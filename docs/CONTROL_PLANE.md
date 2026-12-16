@@ -329,6 +329,31 @@ Invite           { kind (node|device), scopes/roles, max_uses, not_after, pubkey
 Secret           { purpose (cred|pseudonym|subscription), generation, sealed_for{recipient: ciphertext} }
 ```
 
+#### 4.6.1. Overlay links and chains (v0 gap, proposal for issue #7)
+
+The v0 log carries each node's overlay address (`Node.overlay`) and the network's `overlay_prefix`, but no
+overlay link identity and no entry→exit chain. Until the entities below are accepted (new ADR, new
+`spec/oplog` fields and vectors in separate commits), every `meshd` of a network carries the same `overlay`
+config section (`server/config.OverlayConfig`): node overlay public keys, UDP ports, public link endpoints and
+the chains. Nodes compile `DesiredNode.Overlay`/`Outbounds` from it (`core/compile.DesiredNode`); authorities
+issue each chain as a two-hop `CandidatePath` (`core/compile.ChainPaths`, id
+`SHA-256("meshvpn/chain-path/v0" ‖ entry ‖ exit)[:16]`) so native clients select chains by end-to-end probes.
+Third-party clients need nothing: the entry routes all egress of its inbounds to the exit.
+
+Proposed entity text (not accepted; the field numbers are placeholders):
+
+```
+Node             { ..., overlay_link{public_key (X25519, 32 bytes), listen_port, endpoint (ip:port, opt),
+                   keepalive_sec (opt)} }
+                   // the overlay private key stays local (`meshd init-keys`, overlay.key)
+Chain            { entry (node_id), exit (node_id), status }
+                   // entry ≠ exit; exit has role exit; at most one active chain per entry (v0);
+                   // a chain sends all egress of the entry's inbounds through the exit over the overlay
+```
+
+Open points for the ADR: per-endpoint chains (several exits per entry) need a binding from `EntryPoint` to
+`CandidatePath` in `ClientView`; transit hops (`max_hops` 3) need route labels (ROUTING §9).
+
 ### 4.7. Op Validation Order
 
 1. Valid signature (ZIP-215).

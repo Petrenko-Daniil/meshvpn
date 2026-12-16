@@ -96,3 +96,28 @@ Direct and bulk-AWG traffic bypasses userspace Go `TUN`, keeping `meshbox` memor
 ## 9. Licensing
 
 `engine/` (`meshbox`, derived from `sing-box` / `sing-box-lx`) is **GPL-3.0-or-later**. Consequently, binaries linking `engine/` in-process—`meshvpn` (`client/`) and `meshd`—are also **GPL-3.0-or-later**. `core/` and `spec/` remain independent modules without importing `engine/` (ADR-0012, ADR-0029).
+
+## Entry→exit hop in `meshd` (issue #7, v0 workaround)
+
+`server/engine` realizes C8 `Overlay` + `Outbounds` as follows. The overlay is the in-process AWG endpoint
+(gVisor, no host interface). An `overlay` outbound is a SOCKS5 hop (UDP over TCP) to the exit's overlay
+address, port 1080 inside the overlay, with the AWG endpoint as detour: no nested TLS. An exit
+(`Overlay.Gateway`) maps that port to a loopback SOCKS5 gateway inbound and rejects every other connection from
+the overlay except the probe sink, which is redirected to `meshd`'s local listener.
+
+Because `meshbox` lacks the APIs below, routing lives in the box's base config and a routing change rebuilds
+the box (all sessions end; user, credential and peer changes stay live). What `meshbox` must offer so that
+`Apply` becomes in-place again (meshbox issue #2):
+
+1. Add, replace and remove outbounds at runtime (`UpsertOutbound(spec)`, `RemoveOutbound(tag)`), with
+   detours resolved by tag at dial time, so replacing the overlay endpoint does not leave stale detours.
+2. Replace route rules atomically at runtime (`SetRouteRules(rules, final)`), including `inbound`,
+   `ip_cidr`, `port` matchers, `reject`, and `route` with `override_address`/`override_port`.
+3. Box creation must not require outbound dependencies (detours) to exist yet, or endpoints must be
+   declarable in the base config and still be managed by `Server` (`ReplaceAWGPeers`, session attribution).
+   Today a placeholder endpoint is swapped for the real one after start.
+4. Bug: `UpsertInbound(AWGInbound)` renders a peer `Endpoint` "ip:port" into the peer `address` without
+   `port` (rejected by sing-box); `ReplaceAWGPeers` parses it correctly. The adapter sets peers in two steps.
+5. Optional: a first-class in-process handoff from an endpoint connection to an inbound (so the exit gateway
+   needs no loopback listener).
+
