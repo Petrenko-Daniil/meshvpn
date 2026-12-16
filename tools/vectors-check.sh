@@ -23,6 +23,8 @@ python3 -I spec/vectors/oplog/read_reference.py || fail=1
 python3 -I spec/vectors/authority/gen_reference.py --check || fail=1
 python3 -I spec/vectors/authority/read_reference.py || fail=1
 python3 -I spec/vectors/telemetry/gen_reference.py --check || fail=1
+python3 -I spec/vectors/extsub/gen_reference.py --check || fail=1
+python3 -I spec/vectors/extsub/read_reference.py || fail=1
 
 # crypto writes files in place: regenerate into the tree and compare with git.
 zip215="$(cd core && go env GOMODCACHE)/github.com/hdevalence/ed25519consensus@v0.2.0/zip215_test.go"
