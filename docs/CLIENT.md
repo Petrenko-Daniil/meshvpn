@@ -311,6 +311,25 @@ Nodes measure overlay neighbor edges and emit signed soft-state snapshots `{edge
 
 ---
 
+### 10.1. Bundle updates while running (issue #19)
+
+An enrolled `meshvpn up` / `meshvpn run` (configuration from the active bundle, not `--paths`)
+polls `GetBundle` every 5 min ±30 s (authority spec §4.4); a failed round is retried after 15 s,
+doubling up to the interval. Channels, in order: (1) every authority directly; (2) if none
+yields a usable bundle, every authority again through the running engine's control proxy
+(a loopback CONNECT proxy with credentials, always routed to the mesh outbound). Under `up`
+the kill switch sends the "direct" attempt into the TUN too; the authority then sees the
+entry's address (accepted, no kill-switch exception). Channels change only the connection:
+TLS pinning and bundle verification are identical. First enrollment never uses the tunnel.
+
+A new bundle is applied in place: kept paths keep their state and connections, changed paths
+are rebuilt, removed ones closed. On Linux the kill switch first allows old ∪ new entries and
+narrows to the new set afterwards; on Windows paths to new entries wait for a restart.
+A signed bundle without the device's credentials closes every path (kill switch stays);
+401/403 from authorities is logged and does not stop the client.
+`meshvpn bundle update` still works: it uses the tunnel advertised in `tunnel.json`, all
+installs serialize on `state.lock`, and the running client applies the result next round.
+
 ## 11. Kill Switch, DNS, IPv6, and Platform Behavior
 
 ### 11.1. Linux Kill Switch
