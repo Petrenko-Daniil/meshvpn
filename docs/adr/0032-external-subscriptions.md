@@ -1,6 +1,6 @@
 # ADR-0032: Resources, Seats and External Subscriptions
 
-**Status:** proposed · 2026-12-16 (owner decisions of the second round applied) · Supplements [ADR-0004](0004-secrets-and-credentials.md), [ADR-0020](0020-sealed-box-format.md), [ADR-0022](0022-path-engine.md), [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0030](0030-device-slots.md) · Related: [ADR-0033](0033-policy-groups-quotas.md) (policies, groups, quotas), [ADR-0034](0034-admin-product-and-extensions.md) (admin product) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §4.6a, `spec/extsub/README.md`, `spec/oplog/README.md` §5/§5.2, `spec/bundle/README.md` §4.2/§5.3 · Refs: #8
+**Status:** accepted · 2026-12-16 (owner decisions of the second and third rounds applied) · Supplements [ADR-0004](0004-secrets-and-credentials.md), [ADR-0020](0020-sealed-box-format.md), [ADR-0022](0022-path-engine.md), [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0030](0030-device-slots.md) · Related: [ADR-0033](0033-policy-groups-quotas.md) (policies, groups, quotas), [ADR-0034](0034-admin-product-and-extensions.md) (admin product) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §4.6a, `spec/extsub/README.md`, `spec/oplog/README.md` §5/§5.2, `spec/bundle/README.md` §4.2/§5.3 · Refs: #8
 
 ## Context
 
@@ -219,6 +219,22 @@ Earlier open questions Q1–Q4 are answered and folded into the Decision above:
 - **Q2 pacing** — corridor 70 / 85 / 95 % with target 75 % accepted; `boost` is moderate and becomes `share`: surplus goes to the neediest users, seats are taken from those who use them least ([ADR-0033](0033-policy-groups-quotas.md) §4).
 - **Q3 hosted admin service key** — may sign seat assignments, limited to `res:lease` ([ADR-0033](0033-policy-groups-quotas.md) §5).
 - **Q4 banking through external exits** — decided by global routing settings using `exit_trust` and IP stickiness (§10), not by a fixed default.
+
+## Decisions of the project lead (third round, 2026-12-16)
+
+- **Seat limits are limits on a stable set of devices.** A provider limit such as "6 devices" means
+  the devices of one person, family or small group, not 6 concurrent slots that may rotate. Over a
+  billing period the provider must see a small, stable set of sources per seat, never hundreds of
+  distinct IPs or devices. Consequences:
+  1. `gateway` stays the default: the provider sees one egress IP and one synthetic device per seat
+     for the whole lifetime of the seat, whoever is behind it.
+  2. Every holder change visible to the provider (a `direct` holder change, a `direct` loan, a
+     gateway node change, a new `x-hwid`) counts against a per-seat **source budget**
+     (`max_sources_per_period`, default 2 new sources per 30 days). When the budget is spent, the
+     allocator does not lend or rebind the seat (only revocation or a ban may still change it) and
+     raises `seat_source_budget`.
+  3. The gateway node of a seat is chosen once and kept (`allocator_node` sticky); moving a seat to
+     another gateway is a holder change for this budget.
 
 ## Open questions
 

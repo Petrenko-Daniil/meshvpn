@@ -1,6 +1,6 @@
 # ADR-0033: Groups, Resource Policies and Quota Pacing
 
-**Status:** proposed · 2026-12-16 (owner decisions of the second round applied) · Supplements [ADR-0003](0003-control-plane-crdt.md), [ADR-0032](0032-external-subscriptions.md) · Related: [ADR-0034](0034-admin-product-and-extensions.md) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §3.3, §4.6a, `spec/oplog/README.md` §5/§5.3, `spec/extsub/README.md` §4.5 · Refs: #8
+**Status:** accepted · 2026-12-16 (owner decisions of the second and third rounds applied) · Supplements [ADR-0003](0003-control-plane-crdt.md), [ADR-0032](0032-external-subscriptions.md) · Related: [ADR-0034](0034-admin-product-and-extensions.md) · Spec: [CONTROL_PLANE.md](../CONTROL_PLANE.md) §3.3, §4.6a, `spec/oplog/README.md` §5/§5.3, `spec/extsub/README.md` §4.5 · Refs: #8
 
 ## Context
 
@@ -157,6 +157,13 @@ Finer business roles (for example "manager of group X may assign only within X")
 ### 6. Storage
 
 `Group`, `ResourcePolicy`, `QuotaPool` and the new fields `User.groups`, `User.tags`, `Node.groups` are Config Log entities and fields: they must be enforced by nodes and survive the loss of any admin server. Pacing state (`pace/<id>`) and per-consumer usage (`usage/res/<id>/…`) are `StateRecord`s; they change every few minutes and never enter the log.
+
+## Decisions of the project lead (third round, 2026-12-16)
+
+- **Groups are a separate feature** (who may use what); they do not define quotas by themselves.
+- **Quotas are a "fair use" calculation per period.** Pacing computes how far usage may exceed the
+  fair share within the month, both per group and for the resource (subscription) as a whole; the
+  resource total is the hard bound, group shares are computed inside it.
 
 ## Open questions
 
