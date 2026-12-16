@@ -11,9 +11,11 @@ GOLANGCI_LINT_VERSION ?= v2.16.0
 BUF_VERSION           ?= v1.76.0
 
 # Build tags per profile of the meshbox engine (engine/README.md, ADR-0023).
-CLIENT_TAGS := with_utls,with_quic,with_xhttp
-SERVER_TAGS := with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor
+# The client carries AWG as a userspace WireGuard endpoint hop (gVisor
+# netstack, issue #16); a build without AWG_TAGS rejects awg entries.
 AWG_TAGS    := with_wireguard,with_awg,with_gvisor
+CLIENT_TAGS := with_utls,with_quic,with_xhttp,$(AWG_TAGS)
+SERVER_TAGS := with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor
 FULL_TAGS   := with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor,with_lx_chain
 ENGINE_TAGS := $(FULL_TAGS)
 
