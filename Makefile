@@ -29,7 +29,7 @@ export PATH := $(TOOLS_DIR):$(PATH)
 
 .PHONY: vectors-check hooks-test engine-src
 .PHONY: help hooks tools check fmt fmt-check vet lint test secrets build clean \
-        $(addprefix test-,$(MODULES))
+        test-compat $(addprefix test-,$(MODULES))
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n",$$1,$$2}'
@@ -110,6 +110,16 @@ test-client: engine-src
 	if xray=$$(tools/fetch-xray.sh); then export MESHVPN_XRAY="$$xray"; \
 	else echo "test client: WARNING: Xray unavailable (offline?), the Xray conformance tests skip"; fi; \
 	cd client && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' -gcflags=all=-d=checkptr=0 -run '^TestXray' -v ./engine/
+
+test-compat: engine-src ## Run headless third-party client compatibility matrix (lab/compat)
+	@echo "test compat"; \
+	if xray=$$(tools/fetch-xray.sh); then export MESHVPN_XRAY="$$xray"; \
+	else echo "test compat: WARNING: Xray unavailable (offline?)"; fi; \
+	if sb=$$(lab/compat/fetch-singbox.sh); then export MESHVPN_SINGBOX="$$sb"; \
+	else echo "test compat: WARNING: sing-box unavailable (offline?)"; fi; \
+	if hy=$$(lab/compat/fetch-hysteria.sh); then export MESHVPN_HYSTERIA="$$hy"; \
+	else echo "test compat: WARNING: hysteria unavailable (offline?)"; fi; \
+	cd lab && MESHVPN_COMPAT=1 $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags 'with_utls,with_quic,with_xhttp' -gcflags=all=-d=checkptr=0 -run '^TestCompat' -v ./compat/...
 
 secrets: ## Scan git history (gitleaks) and tracked files (private denylist)
 	@if command -v gitleaks >/dev/null; then gitleaks git --no-banner --redact --config .gitleaks.toml . ; \
