@@ -46,7 +46,7 @@ Build tags in `Makefile` and `engine/meshbox/feature_*.go` control compiled capa
 
 | Profile | Build Tags | Target |
 |---|---|---|
-| `client` | `with_utls,with_quic,with_xhttp` | Native client (`meshvpn`): Reality/uTLS, Hysteria2/QUIC, XHTTP |
+| `client` | `with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor` | Native desktop client (`meshvpn`): Reality/uTLS, Hysteria2/QUIC, XHTTP, AmneziaWG ([ADR-0035](adr/0035-awg-in-default-builds.md)) |
 | `server` | `with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor` | Node daemon (`meshd`): VLESS+Reality, XHTTP, Hysteria2, AmneziaWG/WireGuard |
 | `awg` | `with_wireguard,with_awg,with_gvisor` | Minimal WireGuard / AmneziaWG profile (inter-node links, constrained routers) |
 | `full` | `with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor,with_lx_chain` | Complete feature set for testing and multi-hop builds |

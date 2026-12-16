@@ -39,3 +39,4 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0029](0029-meshbox-engine.md) | Unified `meshbox` engine for client and server | accepted |
 | [0030](0030-device-slots.md) | Per-device credential slots, AWG leases, node transport keys, `K_N[g]`, `probe-sink` | accepted |
 | [0031](0031-authority-sync-v1.md) | Authority wire contract and synchronization v1 | accepted |
+| [0035](0035-awg-in-default-builds.md) | AmneziaWG in the default desktop client and server builds | accepted |

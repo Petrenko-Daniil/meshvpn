@@ -1,6 +1,6 @@
 # ADR-0023: Embedded Client Engine (`meshbox`)
 
-**Status:** accepted · 2026-12-12 (updated by [ADR-0029](0029-meshbox-engine.md)) · Supersedes [ADR-0006](0006-client-engine.md) · Spec: [CLIENT.md](../CLIENT.md) §3
+**Status:** accepted · 2026-12-12 (updated by [ADR-0029](0029-meshbox-engine.md); item 4 amended by [ADR-0035](0035-awg-in-default-builds.md)) · Supersedes [ADR-0006](0006-client-engine.md) · Spec: [CLIENT.md](../CLIENT.md) §3
 
 ## Context
 
