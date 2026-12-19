@@ -1,6 +1,6 @@
 # ADR-0034: Admin Product and Extension Model
 
-**Status:** proposed · 2026-12-16 (owner decisions of the second round applied) · Supplements [ADR-0007](0007-admin-interfaces.md), [ADR-0013](0013-repository-topology.md) · Related: [ADR-0032](0032-external-subscriptions.md), [ADR-0033](0033-policy-groups-quotas.md) · Refs: #8
+**Status:** proposed · 2026-12-16 (owner decisions of the second round applied) · Superseded in part by [ADR-0037](0037-admin-stack-laravel-for-go.md) (stack parts only) · Supplements [ADR-0007](0007-admin-interfaces.md), [ADR-0013](0013-repository-topology.md) · Related: [ADR-0032](0032-external-subscriptions.md), [ADR-0033](0033-policy-groups-quotas.md) · Refs: #8
 
 ## Context
 

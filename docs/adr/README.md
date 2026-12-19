@@ -44,3 +44,4 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0034](0034-admin-product-and-extensions.md) | Admin product and extension model | proposed |
 | [0035](0035-awg-in-default-builds.md) | AmneziaWG in the default desktop client and server builds | accepted |
 | [0036](0036-sealed-device-view-and-pop.md) | Sealed device view (`device-view`) and `GetBundle` proof of possession | proposed |
+| [0037](0037-admin-stack-laravel-for-go.md) | Admin backend on Laravel for Go; Vue web admin (supersedes stack parts of ADR-0034) | proposed |
