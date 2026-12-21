@@ -28,7 +28,7 @@ export PATH := $(TOOLS_DIR):$(PATH)
 
 
 .PHONY: vectors-check hooks-test engine-src
-.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build clean \
+.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build build-windows-check clean \
         test-compat $(addprefix test-,$(MODULES))
 
 help: ## Show targets
@@ -135,6 +135,10 @@ build: engine-src ## Build binaries for linux/amd64 and windows/amd64 into ./bin
 	cd server && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(SERVER_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/meshd
 	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/meshctl
 	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/...
+
+build-windows-check: engine-src ## Type-check the Windows builds (go vet, no binaries written)
+	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) vet ./cmd/meshctl/...
+	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) vet -tags '$(CLIENT_TAGS)' ./...
 
 clean: ## Remove build output
 	rm -rf $(BIN_DIR)
