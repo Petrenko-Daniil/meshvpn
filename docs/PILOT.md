@@ -19,6 +19,64 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
 > transparent SNI relay prototype (TCP TLS only, not anti-DPI, direct-vs-relay
 > only).
 
+## 0. Before you start
+
+Settle these four points first; each one leaves the client without a working network.
+
+- **Probe sink.** Clients probe every path through the exit's probe sink. Without one, all
+  paths stay `suspect`. Install each exit with
+  `install.sh --probe-sink-listen 127.0.0.1:18490` (same port everywhere).
+  - The config needs `"addrs": ["127.0.0.1"]` next to `listen_addr` unless the node is in an
+    `overlay` chain. Older versions of `install.sh` did not write it: add it by hand to
+    `node.probe_sink` and restart `meshd`.
+  - The authority takes the sink it issues from `authority.probe_sink`, else from
+    `node.probe_sink` of the same `meshd`. An authority without the node role needs
+    `"probe_sink": {"enabled": true, "port": 18490, "addrs": ["127.0.0.1"]}` added under
+    `authority` by hand (`install.sh` has no flag for it).
+  - Configure it before enrolling devices. An enrolled client may keep its old bundle until a
+    new operation reaches the log.
+  - AWG paths reach a loopback sink only through the exit's overlay address, so they need an
+    `overlay` section.
+- **Authority reachability.** `enroll` and `bundle update` connect to the authority. On a host
+  with the `entry` role the authority listens only on loopback or the overlay address
+  (ADR-0031), so a device cannot enroll there from outside. Run the authority on a host without
+  the `entry` role. An SSH tunnel for the time of the enrollment is an untested workaround and
+  does not provide background updates.
+- **No other VPN.** Stop any other TUN VPN (sing-box, AmneziaWG, WireGuard, ...) before `up`,
+  and disable its autostart before enabling `meshvpn` at boot. This is by design: the other
+  tunnel's routing rules take traffic first, and the kill switch drops everything that does
+  not leave through `mvtun0`. `up` and `doctor` do not detect this.
+- **DNS.** `meshvpn` never writes `/etc/resolv.conf`. Without `systemd-resolved` it redirects
+  port 53 into the tunnel, but not queries to loopback. Check `cat /etc/resolv.conf`: an
+  empty file (the system then asks `127.0.0.1`) or only loopback servers means names will not
+  resolve. Fix the host's resolver first (a non-loopback `nameserver`, or a working
+  `systemd-resolved`).
+
+### Rollback: get the network back
+
+Keep this on the machine itself, and have local (not only SSH) access for the first `up`.
+
+```sh
+sudo systemctl stop meshvpn          # first: `down` under a running client opens the network
+sudo pkill -x meshvpn                # a client started by hand
+sudo meshvpn down                    # before install: sudo ./meshvpn down
+sudo systemctl disable meshvpn meshvpn-boot   # do not lock the network again at boot
+sudo systemctl start sing-box        # or whichever VPN you stopped
+```
+
+Without the binary: `sudo nft delete table inet meshvpn_client`, then
+`sudo rm -f /var/lib/meshvpn/killswitch.nft`, disable both units and reboot.
+
+For the first `up`, arm a timer that rolls back on its own (run from the archive directory):
+
+```sh
+sudo systemd-run --unit=mv-deadman --on-active=10min /bin/sh -c \
+  "pkill -x meshvpn; sleep 5; pkill -9 -x meshvpn; $PWD/meshvpn down; systemctl start sing-box"
+sudo ./meshvpn up --geo-split=false  # in a second terminal: status --json, curl, DNS
+# when done: Ctrl-C, sudo ./meshvpn down, then
+sudo systemctl stop mv-deadman.timer
+```
+
 ## 1. Archive and checksums
 
 - [ ] Download `meshvpn-<VERSION>-linux-amd64.tar.gz` and `SHA256SUMS`.
@@ -32,6 +90,7 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
 - [ ] Generate keys (`meshd init-keys --dir /var/lib/meshd/keys --json`) and run
       `server/deploy/install.sh --dry-run` before installing.
 - [ ] Install with `install.sh` and confirm `sudo systemctl is-active meshd` is `active`.
+- [ ] Confirm every exit and the authority have the probe sink configured (section 0).
 - [ ] Confirm startup checks succeed without SQLite integrity or read-error messages in
       `journalctl -u meshd -n 50`. (Legacy `dirStorage` imports write `.legacy-dir-imported`
       only after a successful non-empty import.)
@@ -46,10 +105,14 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
 - [ ] Run `sudo ./meshvpn keygen` (from the archive directory, before installing) and send only
       `box_public_key` to the operator.
 - [ ] Run `sudo ./meshvpn enroll invite.json` (or `meshvpn-invite:...` URI).
+- [ ] First prove the path without system changes: `sudo ./meshvpn run --listen 127.0.0.1:1080`
+      and `curl --socks5-hostname 127.0.0.1:1080 https://example.com`; `meshvpn status --json`
+      must not show every path `suspect`. Then try `up` by hand with the timer from section 0.
 - [ ] Run `sudo ./install.sh --dry-run` from the extracted archive, review the actions, then run
       `sudo ./install.sh`. It installs the hardened unit (`CAP_NET_ADMIN` + `CAP_NET_RAW` for
       default geo-split ICMP, `ProtectSystem=strict` with `ReadWritePaths=` for custom
-      `--state-dir` / `--explain-log`) and starts `meshvpn` (use `--no-start` to skip the start).
+      `--state-dir` / `--explain-log`) and starts `meshvpn` (the first time use
+      `--no-enable --no-start` and start it by hand with the timer from section 0).
       Alternatively, run `sudo meshvpn up` by hand.
 - [ ] Confirm `sudo meshvpn doctor` reports no unexpected failures (read-only; redacts secrets,
       keys, tokens, URLs, and server addresses; supports `--state-dir`, `--rules`, `--timeout`,
