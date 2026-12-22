@@ -378,15 +378,23 @@ Routes domestic traffic directly over the physical interface to prevent VPN exit
 - **Routing & kill switch:** `fwmark 0x4d57 lookup main` (priority `0x4d56 - 2`, configurable via `--geo-mark`) bypasses TUN; only `CAP_NET_ADMIN` processes can set `SO_MARK`. `nftables` allows `0x4d57` IPv4 outbound and port-53 UDP to `--geo-dns` (default `77.88.8.8`), dropping 853/other resolvers and preserving IPv6 block.
 - **Lists & reload (`client/engine/geosplit`):** embedded `ru-cidr.txt` (RIPE NCC `RU` delegations) and `ru-domains.txt` (punycode-normalized suffixes), overridable via `--geo-dir` (`/etc/meshvpn/geo`). `SIGHUP` (`systemctl reload meshvpn`) validates and atomically updates `/run/meshvpn/geo` without dropping the tunnel (invalid lists keep prior rules active).
 
-### 11.7. Android (Compile-Only Preparation)
+### 11.7. Android (`client/androidvpn` and Compile-Only Preparation)
 
-The client Go code (`agent`, `enroll`, `engine`, `pathconf`, `platform`, `telemetry`, and `cmd/meshvpn`) compiles and vets for `GOOS=android GOARCH=arm64 CGO_ENABLED=0` with `CLIENT_TAGS` (`make check-android`). Because Go's `linux` build tag also matches `android`, `client/platform/linux/{dns,killswitch,routes,session}` and `/proc/net/route` polling use `linux && !android`, and `cmd/meshvpn/sys_android.go` stubs `up`/`down` so `ip`, `nft`, and `resolvectl` are never invoked on Android.
+The client Go code (`agent`, `androidvpn`, `enroll`, `engine`, `pathconf`, `platform`, `telemetry`, and `cmd/meshvpn`) compiles and vets for `GOOS=android GOARCH=arm64 CGO_ENABLED=0` with `CLIENT_TAGS` (`make check-android`). Because Go's `linux` build tag also matches `android`, `client/platform/linux/{dns,killswitch,routes,session}` and `/proc/net/route` polling use `linux && !android`, and `cmd/meshvpn/sys_android.go` stubs `up`/`down` so `ip`, `nft`, and `resolvectl` are never invoked on Android.
+
+Engine and Go runner support:
+- **`engine/meshbox`:** `meshbox.Options.PlatformInterface` (`adapter.PlatformInterface`) registers a platform adapter on the box context before `box.New` so `sing-box-lx` can use an external TUN file descriptor and socket-protect callback without patching `third_party/sing-box-lx`.
+- **`client/engine`:** `Config.Protect` (`func(fd int) error`), `TUNConfig.FD` (`int`), and `TUNConfig.Stack` (`""` defaults to `"system"`; Android uses `"gvisor"`) are wired through `adapter.PlatformInterface` with `route.auto_detect_interface: true` and a no-op interface monitor (no netlink or `fwmark`). External TUN file descriptors are duplicated with `F_DUPFD_CLOEXEC` (the caller retains ownership of its fd). When `Protect` is set, first hops that override `bind_interface`, `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, or `netns` are rejected so no outbound socket can bypass protection.
+- **`client/androidvpn`:** gomobile-bindable Go API (no NDK, cgo, or `gomobile` dependency; signed ints, strings, bools, interfaces, and structs only) exposing:
+  - `Protector` interface (`Protect(fd int32) error`) wrapping `VpnService.protect(fd)` (required; nil fails closed).
+  - `Config` struct (`TunFD`, `TunName`, `TunAddress` defaulting to `198.18.0.1/29`, `MTU`, `DNSServer` defaulting to `1.1.1.1`, `IPv4Only`, required `StateDir`, optional `CacheDir` defaulting to `<StateDir>/cache`, optional legacy `PathsFile`, `LogLevel`).
+  - `Runner` (`NewRunner()`, `Start(*Config, Protector) error`, `Stop() error`, `Status() *Status`) returning a secret-free `Status` snapshot (`State`, `Running`, `PathID`, `Server`, `Exit`, `Transport`, `PathState`, `LastError`, `BundleSeq`, `UptimeSeconds`, `DroppedEvents`).
 
 Still missing for a working Android client:
-- `VpnService` implementation (TUN file-descriptor handoff and `protect()` socket bypass replacing `fwmark`/`nftables` kill switch and routes).
-- Android DNS configuration and `ConnectivityManager` network-change callbacks.
-- Native packaging (`gomobile` or cgo/NDK shared library + APK/AAB wrapper) and an Android UI runner.
-- Device-appropriate state directory and `status`/`run` lifecycle integration.
+- Android `VpnService` implementation calling `androidvpn.Runner` (establishing the TUN fd and implementing `Protector.Protect`).
+- Android DNS configuration on `VpnService.Builder` and `ConnectivityManager` network-change callbacks.
+- Native packaging (`gomobile bind` AAR + APK/AAB wrapper) and an Android UI runner.
+- Background bundle updates and telemetry integration inside `androidvpn`.
 
 ---
 
