@@ -132,3 +132,28 @@ Attach only secret-free output:
 - Relevant lines from `journalctl -u meshvpn -n 100` / `journalctl -u meshd -n 100`
 
 Never share `state.json`, `device.key`, `paths.json`, `invite.json`, or `*.key` files.
+
+## 9. Backup and restore of authority state
+
+`meshd backup` and `meshd restore` save and reload an authority's local state
+(the SQLite state database under `data_dir/authority/` and every file in
+`key_dir`). They are the pilot-level recovery path until the admin replica
+restore in `docs/CONTROL_PLANE.md` is available.
+
+```sh
+meshd backup  --config /etc/meshd/meshd.json /root/meshd-backup-YYYYMMDD.tar
+meshd restore --config /etc/meshd/meshd.json /root/meshd-backup-YYYYMMDD.tar
+```
+
+- `backup` takes a transaction-consistent snapshot of the state database
+  (`VACUUM INTO`) and copies the key files into a tar archive. The archive is
+  created with mode 0600 and an existing file is never overwritten. It
+  contains private keys: store it like a key, off the server.
+- `restore` unpacks into a staging area first, checks that the state database
+  opens and is non-empty, and then moves files into place. It refuses to run
+  if the existing state database holds data or a key file already exists in
+  `key_dir`. Restore into a stopped daemon on a fresh host or after moving the
+  broken files aside.
+- Neither command prints secret values; they report only counts and paths.
+- Removing users or nodes is not covered by this section; it needs new
+  operation kinds in `spec/` and is tracked separately.
