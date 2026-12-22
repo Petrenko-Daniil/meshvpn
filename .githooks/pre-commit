@@ -3,8 +3,19 @@
 # Installed via `make hooks` (git config core.hooksPath .githooks).
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
-# In a linked worktree .private/ lives next to the main checkout, not here.
-main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+# In a linked worktree or submodule, .tools/ and .private/ live in the main
+# umbrella checkout rather than next to the current git-common-dir.
+# Clear repo-scoped git env vars before walking parent repos (hooks inherit them).
+super_root="$root"
+while next_super="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$super_root" rev-parse --show-superproject-working-tree 2>/dev/null)" && [[ -n "$next_super" ]]; do
+  super_root="$next_super"
+done
+common_dir="$(cd "$super_root" && cd "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git rev-parse --git-common-dir)" && pwd)"
+case "$common_dir" in
+  */.git/modules/*)   main_root="${common_dir%%/.git/modules/*}" ;;
+  */.git/worktrees/*) main_root="${common_dir%%/.git/worktrees/*}" ;;
+  *)                  main_root="$(dirname "$common_dir")" ;;
+esac
 export PATH="$main_root/.tools:$PATH"
 fail=0
 
@@ -27,13 +38,18 @@ if [[ -f "$deny" ]]; then
 fi
 
 # 3. Generic secret scanner (required).
-if command -v gitleaks >/dev/null 2>&1; then
-  if ! gitleaks git --staged --no-banner --redact --config "$root/.gitleaks.toml" "$root" >/dev/null 2>&1; then
-    echo "pre-commit: gitleaks found possible secrets. Run: gitleaks git --staged --redact -v" >&2
-    fail=1
-  fi
-else
+gitleaks_config="$root/.gitleaks.toml"
+if [[ ! -f "$gitleaks_config" ]]; then
+  gitleaks_config="$main_root/.gitleaks.toml"
+fi
+if ! command -v gitleaks >/dev/null 2>&1; then
   echo "pre-commit: gitleaks is required but not installed. Install it via: make tools" >&2
+  fail=1
+elif [[ ! -f "$gitleaks_config" ]]; then
+  echo "pre-commit: gitleaks config not found at $root/.gitleaks.toml or $main_root/.gitleaks.toml." >&2
+  fail=1
+elif ! gitleaks git --staged --no-banner --redact --config "$gitleaks_config" "$root" >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks found possible secrets. Run: gitleaks git --staged --redact -v --config \"$gitleaks_config\"" >&2
   fail=1
 fi
 

@@ -23,7 +23,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Stub gitleaks on PATH so the test never depends on external tools or findings.
+# Stub gitleaks on PATH so the basic hook rule tests never depend on external tools.
+orig_path="$PATH"
 bin_dir="$tmp_dir/bin"
 mkdir -p "$bin_dir"
 cat >"$bin_dir/gitleaks" <<'EOF'
@@ -45,9 +46,10 @@ git -C "$repo" config user.email "test@example.com"
 git -C "$repo" config commit.gpgsign false
 git -C "$repo" config core.hooksPath .githooks
 
-# Seed initial commit with a neutral root file.
+# Seed initial commit with a neutral root file and gitleaks config.
 echo "# Test Repo" >"$repo/README.md"
-git -C "$repo" add README.md .githooks
+printf '[extend]\nuseDefault = true\n' >"$repo/.gitleaks.toml"
+git -C "$repo" add README.md .githooks .gitleaks.toml
 git -C "$repo" commit -q -m "repo: seed"
 
 reset_worktree() {
@@ -174,3 +176,145 @@ msg_bad 'core: summary\n\nRefs: 12\n' 'issue trailers'
 msg_bad 'core: summary\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n' 'Co-Authored-By'
 msg_bad 'core: summary\n\nco-authored-by: Bot <bot@openai.com>\n' 'Co-Authored-By'
 msg_ok 'core: summary\n\nCo-Authored-By: Jane Doe <jane@example.com>\n'
+
+# 7. gitleaks discovery and config resolution in umbrella and submodule commits.
+sub_env="$tmp_dir/sub_env"
+umbrella="$sub_env/umbrella"
+sub_origin="$sub_env/sub-origin"
+sub_noconf_origin="$sub_env/sub-noconf-origin"
+spy_log="$sub_env/gitleaks.log"
+mkdir -p "$umbrella/.githooks" "$umbrella/.tools" "$sub_origin" "$sub_noconf_origin"
+cp "$hook_src" "$umbrella/.githooks/pre-commit"
+chmod +x "$umbrella/.githooks/pre-commit"
+
+cat >"$umbrella/.tools/gitleaks" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >"$spy_log"
+exit "\${TEST_GITLEAKS_EXIT:-0}"
+EOF
+chmod +x "$umbrella/.tools/gitleaks"
+
+# Seed submodule with its own .gitleaks.toml.
+git -C "$sub_origin" init -q
+git -C "$sub_origin" config user.name "Test User"
+git -C "$sub_origin" config user.email "test@example.com"
+git -C "$sub_origin" config commit.gpgsign false
+printf '[extend]\nuseDefault = true\n' >"$sub_origin/.gitleaks.toml"
+echo "seed" >"$sub_origin/file.txt"
+git -C "$sub_origin" add .gitleaks.toml file.txt
+git -C "$sub_origin" commit -q -m "sub: seed"
+
+# Seed submodule without its own .gitleaks.toml.
+git -C "$sub_noconf_origin" init -q
+git -C "$sub_noconf_origin" config user.name "Test User"
+git -C "$sub_noconf_origin" config user.email "test@example.com"
+git -C "$sub_noconf_origin" config commit.gpgsign false
+echo "seed" >"$sub_noconf_origin/file.txt"
+git -C "$sub_noconf_origin" add file.txt
+git -C "$sub_noconf_origin" commit -q -m "sub: seed"
+
+# Seed umbrella repo and add both submodules.
+git -C "$umbrella" init -q
+git -C "$umbrella" config user.name "Test User"
+git -C "$umbrella" config user.email "test@example.com"
+git -C "$umbrella" config commit.gpgsign false
+git -C "$umbrella" config core.hooksPath "$umbrella/.githooks"
+printf '[extend]\nuseDefault = true\n' >"$umbrella/.gitleaks.toml"
+echo "# Umbrella" >"$umbrella/README.md"
+git -C "$umbrella" add .githooks .gitleaks.toml README.md
+PATH="$orig_path" git -C "$umbrella" commit -q -m "repo: seed"
+
+git -C "$umbrella" -c protocol.file.allow=always submodule add -q "$sub_origin" sub
+git -C "$umbrella" -c protocol.file.allow=always submodule add -q "$sub_noconf_origin" sub_noconf
+git -C "$umbrella/sub" config user.name "Test User"
+git -C "$umbrella/sub" config user.email "test@example.com"
+git -C "$umbrella/sub" config commit.gpgsign false
+git -C "$umbrella/sub" config core.hooksPath "$umbrella/.githooks"
+git -C "$umbrella/sub_noconf" config user.name "Test User"
+git -C "$umbrella/sub_noconf" config user.email "test@example.com"
+git -C "$umbrella/sub_noconf" config commit.gpgsign false
+git -C "$umbrella/sub_noconf" config core.hooksPath "$umbrella/.githooks"
+PATH="$orig_path" git -C "$umbrella" commit -q -m "repo: add submodules"
+
+assert_spy() {
+  local desc="$1"
+  local expected="$2"
+  local actual
+  if [[ ! -f "$spy_log" ]]; then
+    echo "FAIL: $desc (gitleaks was not invoked)" >&2
+    exit 1
+  fi
+  actual="$(cat "$spy_log")"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "FAIL: $desc" >&2
+    echo "  expected: $expected" >&2
+    echo "  actual:   $actual" >&2
+    exit 1
+  fi
+  echo "PASS: $desc"
+}
+
+# 7a. Umbrella commit finds umbrella .tools/gitleaks and umbrella config.
+rm -f "$spy_log"
+echo "change" >>"$umbrella/README.md"
+git -C "$umbrella" add README.md
+expect_pass \
+  "umbrella commit uses .tools/gitleaks" \
+  env PATH="$orig_path" git -C "$umbrella" commit -q -m "repo: update readme"
+assert_spy \
+  "umbrella commit passed umbrella config" \
+  "git --staged --no-banner --redact --config $umbrella/.gitleaks.toml $umbrella"
+
+# 7b. Submodule with its own .gitleaks.toml finds umbrella .tools/gitleaks and submodule config.
+rm -f "$spy_log"
+echo "change" >>"$umbrella/sub/file.txt"
+git -C "$umbrella/sub" add file.txt
+expect_pass \
+  "submodule commit with own config uses .tools/gitleaks" \
+  env PATH="$orig_path" git -C "$umbrella/sub" commit -q -m "sub: update file"
+assert_spy \
+  "submodule commit passed submodule config" \
+  "git --staged --no-banner --redact --config $umbrella/sub/.gitleaks.toml $umbrella/sub"
+
+# 7c. Submodule without its own .gitleaks.toml falls back to umbrella config.
+rm -f "$spy_log"
+echo "change" >>"$umbrella/sub_noconf/file.txt"
+git -C "$umbrella/sub_noconf" add file.txt
+expect_pass \
+  "submodule commit without own config falls back to umbrella config" \
+  env PATH="$orig_path" git -C "$umbrella/sub_noconf" commit -q -m "sub: update file"
+assert_spy \
+  "submodule commit passed umbrella fallback config" \
+  "git --staged --no-banner --redact --config $umbrella/.gitleaks.toml $umbrella/sub_noconf"
+
+# 7d. Non-zero gitleaks exit in submodule rejects the commit.
+echo "more" >>"$umbrella/sub/file.txt"
+git -C "$umbrella/sub" add file.txt
+expect_fail_grep \
+  "submodule commit rejected when gitleaks fails" \
+  "gitleaks found possible secrets" \
+  env PATH="$orig_path" TEST_GITLEAKS_EXIT=1 git -C "$umbrella/sub" commit -q -m "sub: blocked"
+
+# 7e. Missing .gitleaks.toml in both submodule and umbrella rejects the commit.
+mv "$umbrella/.gitleaks.toml" "$umbrella/.gitleaks.toml.bak"
+echo "more" >>"$umbrella/sub_noconf/file.txt"
+git -C "$umbrella/sub_noconf" add file.txt
+expect_fail_grep \
+  "submodule commit rejected when gitleaks config is missing" \
+  "gitleaks config not found" \
+  env PATH="$orig_path" git -C "$umbrella/sub_noconf" commit -q -m "sub: missing config"
+mv "$umbrella/.gitleaks.toml.bak" "$umbrella/.gitleaks.toml"
+
+# 7f. Missing gitleaks binary rejects the commit (never silently skipped).
+rm "$umbrella/.tools/gitleaks"
+no_gl_path="$sub_env/no_gitleaks_bin"
+mkdir -p "$no_gl_path"
+for cmd in bash git grep sed cat dirname pwd env; do
+  if cmd_path="$(PATH="$orig_path" command -v "$cmd" 2>/dev/null)"; then
+    ln -sf "$cmd_path" "$no_gl_path/$cmd"
+  fi
+done
+expect_fail_grep \
+  "submodule commit rejected when gitleaks binary is missing" \
+  "gitleaks is required" \
+  env PATH="$no_gl_path" git -C "$umbrella/sub" commit -q -m "sub: missing gitleaks"
