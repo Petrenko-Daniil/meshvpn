@@ -131,6 +131,8 @@ test-compat: engine-src ## Run headless third-party client compatibility matrix 
 	else echo "test compat: WARNING: sing-box unavailable (offline?)"; fi; \
 	if hy=$$(lab/compat/fetch-hysteria.sh); then export MESHVPN_HYSTERIA="$$hy"; \
 	else echo "test compat: WARNING: hysteria unavailable (offline?)"; fi; \
+	if mh=$$(lab/compat/fetch-mihomo.sh); then export MESHVPN_MIHOMO="$$mh"; \
+	else echo "test compat: WARNING: mihomo unavailable (offline?)"; fi; \
 	cd lab && MESHVPN_COMPAT=1 $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags 'with_utls,with_quic,with_xhttp' -gcflags=all=-d=checkptr=0 -run '^TestCompat' -v ./compat/...
 
 secrets: ## Scan git history (gitleaks) and tracked files (private denylist)
