@@ -45,3 +45,5 @@ Per-module test targets are also available: `make test-spec`, `make test-core`, 
 ## Documentation
 
 See [docs/README.md](docs/README.md) for the index of architecture documents, protocol specifications, and Architecture Decision Records ([docs/adr/README.md](docs/adr/README.md)).
+
+To install and run MeshVPN (Linux and Windows clients, server operator steps), see [docs/INSTALL.md](docs/INSTALL.md).
