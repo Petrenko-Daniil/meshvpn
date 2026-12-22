@@ -24,6 +24,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X meshvpn.local/core/internal/version.Version=$(VERSION) \
            -X meshvpn.local/core/internal/version.Commit=$(COMMIT)
+SERVER_LDFLAGS := $(LDFLAGS) -X main.Version=$(VERSION) -X main.Commit=$(COMMIT)
 
 export PATH := $(TOOLS_DIR):$(PATH)
 
@@ -133,7 +134,7 @@ test-compat: engine-src ## Run headless third-party client compatibility matrix 
 	else echo "test compat: WARNING: hysteria unavailable (offline?)"; fi; \
 	if mh=$$(lab/compat/fetch-mihomo.sh); then export MESHVPN_MIHOMO="$$mh"; \
 	else echo "test compat: WARNING: mihomo unavailable (offline?)"; fi; \
-	cd lab && MESHVPN_COMPAT=1 $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags 'with_utls,with_quic,with_xhttp' -gcflags=all=-d=checkptr=0 -run '^TestCompat' -v ./compat/...
+	cd lab && MESHVPN_COMPAT=1 $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' -gcflags=all=-d=checkptr=0 -run '^TestCompat' -v ./compat/...
 
 secrets: ## Scan git history (gitleaks) and tracked files (private denylist)
 	@if command -v gitleaks >/dev/null; then gitleaks git --no-banner --redact --config .gitleaks.toml . ; \
@@ -146,7 +147,7 @@ build: engine-src ## Build binaries for linux/amd64 and windows/amd64 into ./bin
 	@mkdir -p $(BIN_DIR)
 	cd core   && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/...
 	cd client && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/...
-	cd server && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(SERVER_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/meshd
+	cd server && GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(SERVER_TAGS)' -ldflags '$(SERVER_LDFLAGS)' -o $(BIN_DIR)/linux-amd64/   ./cmd/meshd
 	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/meshctl
 	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/...
 
