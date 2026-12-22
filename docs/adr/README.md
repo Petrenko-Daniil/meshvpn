@@ -49,3 +49,4 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0039](0039-local-agent-api.md) | Local agent IPC API (Unix socket / named pipe) | accepted |
 | [0040](0040-central-routing-rules.md) | Central routing rules with ordered action chains | proposed |
 | [0041](0041-web-server-restricted-signing-key.md) | Restricted signing key held by the web server (no delegation) | proposed |
+| [0042](0042-authority-list-in-bundle.md) | Signed authority list delivered in the bundle | proposed |
