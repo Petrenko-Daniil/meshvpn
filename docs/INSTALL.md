@@ -273,8 +273,8 @@ intended path from the code, not as a verified procedure.
    service is removed while the kill switch is active, `service uninstall` runs `down` to clean up.
 
 Windows limitations stated in `docs/CLIENT.md` §11.5: geo-split is not implemented
-(`--geo-split` returns an error), gateway changes need a restart, and IPv6 entries are not
-supported.
+(`--geo-split` returns an error) and IPv6 entries are not supported. Bypass routes and DNS
+recover automatically on IPv4 default-gateway changes and sleep/resume.
 
 The desktop GUI is a read-only status app. It cannot connect or disconnect. Use the
 `meshvpn` CLI or service to connect.
@@ -286,8 +286,8 @@ The desktop GUI is a read-only status app. It cannot connect or disconnect. Use 
 - **The GUI connect button is disabled.** `client/ui` polls `meshvpn status --json` and shows
   the state. `connect()` and `disconnect()` throw `UnsupportedError`. Connect with the CLI.
 - **No Android app.** `android` is only a device kind in `meshctl device add`.
-- **Not implemented yet** (per `docs/CLIENT.md`): QR enrollment, the staleness alert in
-  `status`, per-class path display, live `explain` queries.
+- **Not implemented yet** (per `docs/CLIENT.md`): QR enrollment, per-class path display, live
+  `explain` queries.
 - **No signed packages and no installers.** The archives are not signed and there is no MSI
   or deb/rpm package.
 - **Server and CLI are pre-alpha.** Owner-side online flow (`sync push`) and uninstall were not
