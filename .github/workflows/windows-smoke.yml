@@ -1,0 +1,475 @@
+name: windows-smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * *"
+
+permissions:
+  contents: read
+
+env:
+  # Must match CLIENT_TAGS and SERVER_TAGS in Makefile.
+  CLIENT_TAGS: "with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor"
+  SERVER_TAGS: "with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor"
+  WINTUN_URL: "https://www.wintun.net/builds/wintun-0.14.1.zip"
+  WINTUN_SHA256: "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure git
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+
+      - name: Fetch engine sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          emit_err() {
+            local title="$1" tail_text
+            tail_text="$(tr -d '\r' <"$log" | tail -n 25)"
+            tail_text="${tail_text: -3500}"
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s::%s\n' "$title" "${tail_text:-(no log output)}"
+          }
+          if ! python3 -c 'import json, sys' >/dev/null 2>&1; then
+            if ! command -v python >/dev/null 2>&1; then
+              echo "python3 and python are unavailable" >"$log"
+              emit_err "Fetch engine sources failed"
+              exit 1
+            fi
+            shim_dir="$RUNNER_TEMP/bin"
+            mkdir -p "$shim_dir"
+            printf '#!/usr/bin/env bash\nexec python "$@"\n' > "$shim_dir/python3"
+            chmod +x "$shim_dir/python3"
+            export PATH="$shim_dir:$PATH"
+          fi
+          if ! bash engine/third_party/fetch.sh >"$log" 2>&1; then
+            cat "$log"
+            emit_err "Fetch engine sources failed"
+            exit 1
+          fi
+          cat "$log"
+
+      - name: Build Windows binaries and download wintun.dll
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Emit-ErrorLog {
+            param([string]$Title, [string]$Path, [int]$TailLines = 25)
+            $text = ""
+            if ($Path -and (Test-Path $Path)) {
+              $lines = Get-Content -Path $Path -Tail $TailLines -ErrorAction SilentlyContinue
+              if ($lines) { $text = ($lines -join "`n") }
+            }
+            if (-not $text) { $text = "(no log output)" }
+            if ($text.Length -gt 3500) { $text = $text.Substring($text.Length - 3500) }
+            $enc = $text.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Host "::error title=$Title::$enc"
+          }
+
+          $work = Join-Path $env:RUNNER_TEMP "meshvpn-smoke"
+          $bin = Join-Path $work "bin"
+          $buildLog = Join-Path $work "build.log"
+          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+
+          try {
+            $env:GOOS = "windows"
+            $env:GOARCH = "amd64"
+            $env:CGO_ENABLED = "0"
+
+            Write-Host "Building meshctl.exe..."
+            & go -C core build -trimpath -o (Join-Path $bin "meshctl.exe") ./cmd/meshctl *> $buildLog
+            if ($LASTEXITCODE -ne 0) { throw "go build meshctl failed (exit $LASTEXITCODE)" }
+
+            Write-Host "Building meshd.exe..."
+            & go -C server build -trimpath -tags $env:SERVER_TAGS -o (Join-Path $bin "meshd.exe") ./cmd/meshd *> $buildLog
+            if ($LASTEXITCODE -ne 0) { throw "go build meshd failed (exit $LASTEXITCODE)" }
+
+            Write-Host "Building meshvpn.exe..."
+            & go -C client build -trimpath -tags $env:CLIENT_TAGS -o (Join-Path $bin "meshvpn.exe") ./cmd/meshvpn *> $buildLog
+            if ($LASTEXITCODE -ne 0) { throw "go build meshvpn failed (exit $LASTEXITCODE)" }
+
+            Write-Host "Downloading official wintun.zip..."
+            $zip = Join-Path $work "wintun.zip"
+            Invoke-WebRequest -Uri $env:WINTUN_URL -OutFile $zip -UseBasicParsing -TimeoutSec 60
+            $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $env:WINTUN_SHA256.ToLowerInvariant()) {
+              throw "wintun SHA-256 mismatch: expected $($env:WINTUN_SHA256), got $actual"
+            }
+            $extractDir = Join-Path $work "wintun-extract"
+            Expand-Archive -Path $zip -DestinationPath $extractDir -Force
+            $dll = Join-Path $extractDir "wintun\bin\amd64\wintun.dll"
+            if (-not (Test-Path $dll)) {
+              throw "wintun.dll not found at $dll"
+            }
+            # sing-tun also embeds wintun.dll via memmod; keep the verified DLL next to meshvpn.exe.
+            Copy-Item -Path $dll -Destination (Join-Path $bin "wintun.dll") -Force
+          } catch {
+            $_ | Out-File -FilePath $buildLog -Append -Encoding utf8
+            Emit-ErrorLog -Title "Build Windows binaries failed" -Path $buildLog
+            throw
+          }
+
+      - name: Start server and enroll client
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Emit-ErrorLog {
+            param([string]$Title, [string]$Path, [int]$TailLines = 25)
+            $text = ""
+            if ($Path -and (Test-Path $Path)) {
+              $lines = Get-Content -Path $Path -Tail $TailLines -ErrorAction SilentlyContinue
+              if ($lines) { $text = ($lines -join "`n") }
+            }
+            if (-not $text) { $text = "(no log output)" }
+            if ($text.Length -gt 3500) { $text = $text.Substring($text.Length - 3500) }
+            $enc = $text.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Host "::error title=$Title::$enc"
+          }
+          function Get-FreePort {
+            param([string]$Proto = "tcp")
+            if ($Proto -eq "tcp") {
+              $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+              $l.Start()
+              $p = ([System.Net.IPEndPoint]$l.LocalEndpoint).Port
+              $l.Stop()
+              return $p
+            }
+            $u = [System.Net.Sockets.UdpClient]::new([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
+            $p = ([System.Net.IPEndPoint]$u.Client.LocalEndPoint).Port
+            $u.Close()
+            return $p
+          }
+
+          $work = Join-Path $env:RUNNER_TEMP "meshvpn-smoke"
+          $bin = Join-Path $work "bin"
+          $meshctl = Join-Path $bin "meshctl.exe"
+          $meshd = Join-Path $bin "meshd.exe"
+          $meshvpn = Join-Path $bin "meshvpn.exe"
+          $srvDir = Join-Path $work "server"
+          $srvKeys = Join-Path $srvDir "keys"
+          $srvData = Join-Path $srvDir "data"
+          $adminDir = Join-Path $work "admin"
+          $clientState = Join-Path $env:ProgramData "MeshVPN"
+          $stepLog = Join-Path $work "server-enroll.log"
+          $meshdLog = Join-Path $srvDir "meshd.log"
+          $meshdErr = Join-Path $srvDir "meshd.err.log"
+          New-Item -ItemType Directory -Force -Path $srvDir, $srvData, $adminDir, $clientState | Out-Null
+
+          try {
+            $authPort = Get-FreePort "tcp"
+            $sinkPort = Get-FreePort "tcp"
+            $hy2Port = Get-FreePort "udp"
+            $ovPort = Get-FreePort "udp"
+            $authURL = "https://127.0.0.1:$authPort"
+
+            $initNodeRaw = & $meshd init-keys --dir $srvKeys --authority --json 2>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshd init-keys failed" }
+            $srvInfo = $initNodeRaw | ConvertFrom-Json
+
+            $keygenRaw = & $meshvpn keygen --state-dir $clientState --force --json 2>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshvpn keygen failed" }
+            $clientKey = $keygenRaw | ConvertFrom-Json
+
+            $initNetRaw = & $meshctl --state-dir $adminDir --offline --json init --name win-smoke --overlay-prefix 100.64.0.0/10 --no-passphrase 2>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl init failed" }
+            $netInfo = $initNetRaw | ConvertFrom-Json
+
+            & $meshctl --state-dir $adminDir --offline key add --authority-issuer --public-key $srvInfo.issuer_key --label smoke-auth *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl key add failed" }
+
+            & $meshctl --state-dir $adminDir --offline authority add --url $authURL --sign-key $srvInfo.sign_key --node-id $srvInfo.node_id *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl authority add failed" }
+
+            # Use hysteria2 so no external fallback/dest host is ever referenced.
+            & $meshctl --state-dir $adminDir --offline profile add --id hy2-smoke --protocol hysteria2 --param sni=meshvpn-hy2 *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl profile add failed" }
+
+            & $meshctl --state-dir $adminDir --offline node add `
+              --sign-key $srvInfo.sign_key `
+              --box-key $srvInfo.box_key `
+              --role authority,entry,exit `
+              --overlay 100.64.0.1 `
+              --endpoint "ref=ep1,addr=127.0.0.1,port=$hy2Port,profile=hy2-smoke" `
+              --hy2-cert-sha256 $srvInfo.hy2_cert_sha256 `
+              --hy2-pubkey $srvInfo.hy2_public_key *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl node add failed" }
+
+            $userRaw = & $meshctl --state-dir $adminDir --offline --json user add --name smoke 2>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl user add failed" }
+            $userInfo = $userRaw | ConvertFrom-Json
+
+            $devRaw = & $meshctl --state-dir $adminDir --offline --json device add `
+              --user $userInfo.user_id `
+              --box-key $clientKey.box_public_key `
+              --kind windows `
+              --label win-runner 2>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl device add failed" }
+            $devInfo = $devRaw | ConvertFrom-Json
+
+            $secretsPath = Join-Path $srvDir "authority-secrets.json"
+            & $meshctl --state-dir $adminDir --offline authority secrets export --out $secretsPath *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl authority secrets export failed" }
+
+            $invitePath = Join-Path $work "invite.json"
+            & $meshctl --state-dir $adminDir --offline device invite --device $devInfo.device_id --out $invitePath *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl device invite failed" }
+
+            $cfg = [ordered]@{
+              roles      = @("authority", "node")
+              network_id = $netInfo.network_id
+              key_dir    = $srvKeys
+              data_dir   = $srvData
+              log_level  = "info"
+              authority  = [ordered]@{
+                listen_addr  = "127.0.0.1:$authPort"
+                secrets_file = $secretsPath
+              }
+              overlay    = [ordered]@{
+                nodes = @(
+                  [ordered]@{
+                    node_id     = $srvInfo.node_id
+                    public_key  = $srvInfo.overlay_public
+                    listen_port = $ovPort
+                  }
+                )
+              }
+              node       = [ordered]@{
+                is_entry      = $true
+                overlay_addr  = "100.64.0.1"
+                authorities   = @(
+                  [ordered]@{
+                    url      = $authURL
+                    node_id  = $srvInfo.node_id
+                    sign_key = $srvInfo.sign_key
+                  }
+                )
+                poll_interval = "1s"
+                poll_jitter   = "0s"
+                log_level     = "info"
+                probe_sink    = [ordered]@{
+                  enabled     = $true
+                  listen_addr = "127.0.0.1:$sinkPort"
+                  port        = $sinkPort
+                  addrs       = @("127.0.0.1", "100.64.0.1")
+                }
+              }
+            }
+            $cfgPath = Join-Path $srvDir "config.json"
+            $cfg | ConvertTo-Json -Depth 8 | Set-Content -Path $cfgPath -Encoding utf8
+
+            $proc = Start-Process -FilePath $meshd -ArgumentList @("run", "--config", $cfgPath) `
+              -RedirectStandardOutput $meshdLog -RedirectStandardError $meshdErr -NoNewWindow -PassThru
+            $proc.Id | Set-Content -Path (Join-Path $srvDir "meshd.pid") -Encoding ascii
+            $sinkPort | Set-Content -Path (Join-Path $work "sink.port") -Encoding ascii
+
+            $deadline = (Get-Date).AddSeconds(30)
+            $ready = $false
+            while ((Get-Date) -lt $deadline) {
+              if ($proc.HasExited) {
+                throw "meshd exited early with code $($proc.ExitCode)"
+              }
+              if ((Test-Path $meshdErr) -and (Select-String -Path $meshdErr -Pattern "authority started" -Quiet)) {
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 300
+            }
+            if (-not $ready) { throw "timed out waiting for meshd authority to start" }
+
+            & $meshctl --state-dir $adminDir sync push *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl sync push failed" }
+
+            # Wait briefly for the node role to pull its NodeBundle and start the hysteria2 inbound.
+            Start-Sleep -Seconds 3
+            if ($proc.HasExited) { throw "meshd exited after sync push with code $($proc.ExitCode)" }
+
+            & $meshvpn enroll $invitePath --state-dir $clientState --timeout 20s --json *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshvpn enroll failed" }
+          } catch {
+            $_ | Out-File -FilePath $stepLog -Append -Encoding utf8
+            if (Test-Path $meshdErr) {
+              "--- meshd.err.log ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
+              Get-Content -Path $meshdErr -Tail 20 | Out-File -FilePath $stepLog -Append -Encoding utf8
+            }
+            Emit-ErrorLog -Title "Server start or client enroll failed" -Path $stepLog
+            throw
+          }
+
+      - name: Run client service, verify TUN/tunnel, stop, uninstall, and verify cleanup
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Emit-ErrorLog {
+            param([string]$Title, [string]$Path, [int]$TailLines = 25)
+            $text = ""
+            if ($Path -and (Test-Path $Path)) {
+              $lines = Get-Content -Path $Path -Tail $TailLines -ErrorAction SilentlyContinue
+              if ($lines) { $text = ($lines -join "`n") }
+            }
+            if (-not $text) { $text = "(no log output)" }
+            if ($text.Length -gt 3500) { $text = $text.Substring($text.Length - 3500) }
+            $enc = $text.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+            Write-Host "::error title=$Title::$enc"
+          }
+
+          $work = Join-Path $env:RUNNER_TEMP "meshvpn-smoke"
+          $meshvpn = Join-Path $work "bin\meshvpn.exe"
+          $clientState = Join-Path $env:ProgramData "MeshVPN"
+          $svcLog = Join-Path $clientState "meshvpn.log"
+          $stepLog = Join-Path $work "service-smoke.log"
+          $meshdErr = Join-Path $work "server\meshd.err.log"
+          $sinkPort = (Get-Content -Path (Join-Path $work "sink.port") -Raw).Trim()
+
+          # Exempt Runner.Worker from the WFP kill switch via the existing --monitor-app
+          # flag so the runner control channel is never hard-blocked during this test.
+          # Keep the live-tunnel window strictly bounded inside try/finally so routes,
+          # DNS and WFP filters are always removed before this step returns to GitHub.
+          $installArgs = @("service", "install", "--state-dir", $clientState, "--dns", "127.0.0.1:53", "--lan", "off", "--log-level", "info")
+          $worker = Get-Process -Name "Runner.Worker" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($worker -and $worker.Path -and (Test-Path $worker.Path)) {
+            $installArgs += @("--monitor-app", $worker.Path)
+          }
+
+          $testErr = $null
+          $installed = $false
+          try {
+            & $meshvpn @installArgs *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshvpn service install failed (exit $LASTEXITCODE)" }
+            $installed = $true
+
+            & $meshvpn service start *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshvpn service start failed (exit $LASTEXITCODE)" }
+
+            # Wait for mvtun0 and the client reporting "up" (capped at 45s).
+            $deadline = (Get-Date).AddSeconds(45)
+            $up = $false
+            while ((Get-Date) -lt $deadline) {
+              $tun = Get-NetAdapter -Name "mvtun0" -ErrorAction SilentlyContinue
+              $loggedUp = (Test-Path $svcLog) -and (Select-String -Path $svcLog -Pattern '"msg":"up"' -Quiet)
+              if ($tun -and $loggedUp) {
+                $up = $true
+                break
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $up) { throw "timed out waiting for mvtun0 TUN and client up state" }
+
+            # Confirm WFP filters are actually present while running.
+            $wfpUp = Join-Path $work "wfp-up.xml"
+            & netsh wfp show filters file="$wfpUp" *>> $stepLog
+            if (-not (Select-String -Path $wfpUp -Pattern "1c2d152e-7342-429d-a123-dc05a934df44" -Quiet)) {
+              throw "MeshVPN WFP provider/filters not found while service is up"
+            }
+
+            # Verify HTTP request to 100.64.0.1:<sinkPort>/ping traverses mvtun0 -> meshd probe sink.
+            $resp = $null
+            $reqDeadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $reqDeadline) {
+              try {
+                $resp = Invoke-WebRequest -Uri "http://100.64.0.1:$sinkPort/ping" -UseBasicParsing -TimeoutSec 5
+                if ($resp.StatusCode -eq 200) { break }
+              } catch {
+                $_ | Out-File -FilePath $stepLog -Append -Encoding utf8
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            if (-not $resp -or $resp.StatusCode -ne 200 -or $resp.Content.Trim() -ne "ok") {
+              throw "tunnel request to http://100.64.0.1:$sinkPort/ping failed"
+            }
+            Write-Host "Tunnel request succeeded: HTTP $($resp.StatusCode) body=$($resp.Content.Trim())"
+          } catch {
+            $testErr = $_
+          } finally {
+            if ($installed) {
+              & $meshvpn service stop *>> $stepLog
+              if ($LASTEXITCODE -ne 0 -and -not $testErr) { $testErr = "meshvpn service stop failed (exit $LASTEXITCODE)" }
+              & $meshvpn service uninstall *>> $stepLog
+              if ($LASTEXITCODE -ne 0 -and -not $testErr) { $testErr = "meshvpn service uninstall failed (exit $LASTEXITCODE)" }
+            }
+            & $meshvpn down *>> $stepLog
+          }
+
+          if ($testErr) {
+            "$testErr" | Out-File -FilePath $stepLog -Append -Encoding utf8
+            if (Test-Path $svcLog) {
+              "--- meshvpn.log ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
+              Get-Content -Path $svcLog -Tail 20 | Out-File -FilePath $stepLog -Append -Encoding utf8
+            }
+            if (Test-Path $meshdErr) {
+              "--- meshd.err.log ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
+              Get-Content -Path $meshdErr -Tail 10 | Out-File -FilePath $stepLog -Append -Encoding utf8
+            }
+            Emit-ErrorLog -Title "Windows client service smoke test failed" -Path $stepLog
+            throw $testErr
+          }
+
+          # Verify routes, DNS and WFP filters are completely removed.
+          try {
+            $badRoutes = Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+              Where-Object { $_.DestinationPrefix -in @("0.0.0.0/1", "128.0.0.0/1") -or $_.InterfaceAlias -eq "mvtun0" }
+            if ($badRoutes) {
+              throw "leftover routes after uninstall: $($badRoutes | Out-String)"
+            }
+            $badDns = Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+              Where-Object { $_.ServerAddresses -contains "198.18.0.3" -or $_.InterfaceAlias -eq "mvtun0" }
+            if ($badDns) {
+              throw "leftover DNS after uninstall: $($badDns | Out-String)"
+            }
+            $wfpAfter = Join-Path $work "wfp-after.xml"
+            & netsh wfp show filters file="$wfpAfter" *>> $stepLog
+            if (Select-String -Path $wfpAfter -Pattern "1c2d152e-7342-429d-a123-dc05a934df44" -Quiet) {
+              throw "MeshVPN WFP filters still present after uninstall"
+            }
+          } catch {
+            $_ | Out-File -FilePath $stepLog -Append -Encoding utf8
+            Emit-ErrorLog -Title "Cleanup verification failed" -Path $stepLog
+            throw
+          }
+
+      - name: Teardown
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $work = Join-Path $env:RUNNER_TEMP "meshvpn-smoke"
+          $meshvpn = Join-Path $work "bin\meshvpn.exe"
+          $pidFile = Join-Path $work "server\meshd.pid"
+          if (Test-Path $meshvpn) {
+            if (Get-Service -Name "MeshVPN" -ErrorAction SilentlyContinue) {
+              & $meshvpn service stop
+              & $meshvpn service uninstall
+            }
+            & $meshvpn down
+          }
+          if (Test-Path $pidFile) {
+            $srvPid = (Get-Content -Path $pidFile -Raw).Trim()
+            if ($srvPid) {
+              Stop-Process -Id ([int]$srvPid) -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.DestinationPrefix -in @("0.0.0.0/1", "128.0.0.0/1") } |
+            Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+          exit 0
