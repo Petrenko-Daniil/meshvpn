@@ -1,0 +1,801 @@
+name: linux-smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/linux-smoke.yml
+      - client
+      - server
+
+permissions:
+  contents: read
+
+env:
+  # Must match CLIENT_TAGS and SERVER_TAGS in Makefile.
+  CLIENT_TAGS: "with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor"
+  SERVER_TAGS: "with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor"
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+
+      - name: Check prerequisites
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          emit_err() {
+            local title="$1" tail_text=""
+            tail_text="$(tr -d '\r' <"$log" | tail -n 25)"
+            tail_text="${tail_text: -3500}"
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s::%s\n' "$title" "${tail_text:-(no log output)}"
+          }
+          stage="init"
+          fail() {
+            printf '%s\n' "--- failed step: $stage ---" "$*" >>"$log"
+            cat "$log"
+            emit_err "Prerequisites failed ($stage)"
+            exit 1
+          }
+          stage="check sudo"
+          sudo -n true >>"$log" 2>&1 || fail "passwordless sudo is required"
+          stage="check /dev/net/tun"
+          test -c /dev/net/tun >>"$log" 2>&1 || fail "/dev/net/tun is unavailable"
+          stage="check required commands"
+          for cmd in ip unshare curl python3 jq; do
+            command -v "$cmd" >/dev/null >>"$log" 2>&1 || fail "missing command: $cmd"
+          done
+          if ! command -v nft >/dev/null 2>&1; then
+            stage="install nftables"
+            sudo apt-get update -qq >>"$log" 2>&1 || fail "apt-get update failed"
+            sudo apt-get install -y -qq nftables >>"$log" 2>&1 || fail "apt-get install nftables failed"
+          fi
+          stage="verify nft"
+          nft --version >>"$log" 2>&1 || fail "nft --version failed"
+          cat "$log"
+
+      - name: Fetch engine sources
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          emit_err() {
+            local title="$1" tail_text=""
+            tail_text="$(tr -d '\r' <"$log" | tail -n 25)"
+            tail_text="${tail_text: -3500}"
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s::%s\n' "$title" "${tail_text:-(no log output)}"
+          }
+          if ! bash engine/third_party/fetch.sh >"$log" 2>&1; then
+            cat "$log"
+            emit_err "Fetch engine sources failed"
+            exit 1
+          fi
+          cat "$log"
+
+      - name: Build Linux binaries
+        run: |
+          set -euo pipefail
+          emit_err() {
+            local title="$1" path="$2" tail_lines="${3:-25}" tail_text=""
+            if [ -n "$path" ] && [ -f "$path" ]; then
+              tail_text="$(tr -d '\r' <"$path" | tail -n "$tail_lines")"
+            fi
+            tail_text="${tail_text: -3500}"
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s::%s\n' "$title" "${tail_text:-(no log output)}"
+          }
+          work="$RUNNER_TEMP/meshvpn-smoke"
+          bin="$work/bin"
+          build_log="$work/build.log"
+          mkdir -p "$bin"
+          : >"$build_log"
+
+          export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+          stage="init"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\n--- failed step: %s (exit %d) ---\n" "$stage" "$rc" >>"$build_log"; cat "$build_log"; emit_err "Build Linux binaries failed ($stage)" "$build_log" 25; fi' EXIT
+
+          stage="build meshctl"
+          echo "Building meshctl..."
+          go -C core build -trimpath -o "$bin/meshctl" ./cmd/meshctl >>"$build_log" 2>&1
+
+          stage="build meshd"
+          echo "Building meshd..."
+          go -C server build -trimpath -tags "$SERVER_TAGS" -o "$bin/meshd" ./cmd/meshd >>"$build_log" 2>&1
+
+          stage="build meshvpn"
+          echo "Building meshvpn..."
+          go -C client build -trimpath -tags "$CLIENT_TAGS" -o "$bin/meshvpn" ./cmd/meshvpn >>"$build_log" 2>&1
+
+      - name: Start server and enroll client
+        run: |
+          set -euo pipefail
+          emit_err() {
+            local title="$1" path="$2" tail_lines="${3:-40}" tail_text=""
+            if [ -n "$path" ] && [ -f "$path" ]; then
+              tail_text="$(tr -d '\r' <"$path" | tail -n "$tail_lines")"
+            fi
+            tail_text="${tail_text: -3500}"
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s::%s\n' "$title" "${tail_text:-(no log output)}"
+          }
+
+          work="$RUNNER_TEMP/meshvpn-smoke"
+          bin="$work/bin"
+          meshctl="$bin/meshctl"
+          meshd="$bin/meshd"
+          meshvpn="$bin/meshvpn"
+          srv_dir="$work/server"
+          srv_keys="$srv_dir/keys"
+          srv_data="$srv_dir/data"
+          admin_dir="$work/admin"
+          client_state="$work/client-state"
+          step_log="$work/server-enroll.log"
+          meshd_log="$srv_dir/meshd.log"
+          meshd_err="$srv_dir/meshd.err.log"
+          meshd_pid="$srv_dir/meshd.pid"
+          mkdir -p "$srv_dir" "$srv_data" "$admin_dir" "$client_state"
+          chmod 700 "$client_state"
+          : >"$step_log"
+
+          run_id="${GITHUB_RUN_ID:-local}"
+          srv_ns="mv-srv-${run_id}"
+          cli_ns="mv-cli-${run_id}"
+          echo "$srv_ns" >"$work/srv.ns"
+          echo "$cli_ns" >"$work/cli.ns"
+
+          run_cli() {
+            sudo ip netns exec "$cli_ns" unshare -m bash -c '
+              set -euo pipefail
+              mount --make-rprivate /
+              if [ -d /run/systemd/resolve ] && [ ! -L /run/systemd/resolve ]; then
+                mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/systemd/resolve
+              fi
+              if [ -d /run/dbus ] && [ ! -L /run/dbus ]; then
+                mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/dbus
+              fi
+              unset DBUS_SYSTEM_BUS_ADDRESS
+              exec "$@"
+            ' -- "$@"
+          }
+
+          stage="init"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then
+            printf "\n--- failed step: %s (exit %d) ---\n" "$stage" "$rc" >>"$step_log"
+            if [ -f "$meshd_err" ]; then
+              printf "\n--- meshd.err.log ---\n" >>"$step_log"
+              tail -n 20 "$meshd_err" >>"$step_log"
+            fi
+            cat "$step_log"
+            emit_err "Server start or client enroll failed ($stage)" "$step_log" 40
+          fi' EXIT
+
+          # Capture host baseline so the test can prove host routes, nftables and DNS are untouched.
+          stage="capture host baseline"
+          ip -4 rule show >"$work/host-before.rule4"
+          if ip -6 rule show >"$work/host-before.rule6" 2>/dev/null; then
+            echo 1 >"$work/host-has-v6"
+          else
+            : >"$work/host-before.rule6"
+            echo 0 >"$work/host-has-v6"
+          fi
+          sha256sum /etc/resolv.conf | awk '{print $1}' >"$work/host-before.resolv.sha"
+          if command -v resolvectl >/dev/null && resolvectl --no-pager status >"$work/host-before.resolvectl.raw" 2>/dev/null; then
+            grep -E '^(Global|Link |[[:space:]]*(Current Scopes|DNS Servers|DNS Domain|Default Route|LLMNR|MulticastDNS|DNSOverTLS):)' \
+              "$work/host-before.resolvectl.raw" >"$work/host-before.resolvectl" || true
+            echo 1 >"$work/host-has-resolved"
+          else
+            echo 0 >"$work/host-has-resolved"
+          fi
+
+          # Create two isolated network namespaces connected by a veth pair.
+          # The server endpoint lives on mv-srv loopback (198.51.100.1/32) so mv-cli
+          # must reach it via its default route (192.0.2.1) with fwmark bypass rather
+          # than a connected subnet or lo.
+          stage="create network namespaces"
+          sudo ip netns del "$srv_ns" >/dev/null 2>&1 || true
+          sudo ip netns del "$cli_ns" >/dev/null 2>&1 || true
+          sudo ip netns add "$srv_ns"
+          sudo ip netns add "$cli_ns"
+          sudo ip link add mv-srv0 type veth peer name mv-cli0
+          sudo ip link set mv-srv0 netns "$srv_ns"
+          sudo ip link set mv-cli0 netns "$cli_ns"
+
+          sudo ip netns exec "$srv_ns" ip link set lo up
+          sudo ip netns exec "$srv_ns" ip addr add 198.51.100.1/32 dev lo
+          sudo ip netns exec "$srv_ns" ip addr add 192.0.2.1/30 dev mv-srv0
+          sudo ip netns exec "$srv_ns" ip link set mv-srv0 up
+
+          sudo ip netns exec "$cli_ns" ip link set lo up
+          sudo ip netns exec "$cli_ns" ip addr add 192.0.2.2/30 dev mv-cli0
+          sudo ip netns exec "$cli_ns" ip link set mv-cli0 up
+          sudo ip netns exec "$cli_ns" ip route add default via 192.0.2.1 dev mv-cli0
+
+          # Give mv-cli its own resolv.conf so nothing inside the namespace reads the host's file.
+          sudo mkdir -p "/etc/netns/$cli_ns"
+          printf 'nameserver 192.0.2.53\n' | sudo tee "/etc/netns/$cli_ns/resolv.conf" >/dev/null
+          run_cli sha256sum /etc/resolv.conf | awk '{print $1}' >"$work/cli-before.resolv.sha"
+
+          stage="allocate free ports"
+          ports="$(sudo ip netns exec "$srv_ns" python3 -c '
+          import socket
+          def free(kind, host):
+              s = socket.socket(socket.AF_INET, kind)
+              s.bind((host, 0))
+              p = s.getsockname()[1]
+              s.close()
+              return p
+          print(free(socket.SOCK_STREAM, "198.51.100.1"),
+                free(socket.SOCK_STREAM, "127.0.0.1"),
+                free(socket.SOCK_DGRAM, "198.51.100.1"),
+                free(socket.SOCK_DGRAM, "198.51.100.1"))
+          ')"
+          read -r auth_port sink_port hy2_port ov_port <<<"$ports"
+          auth_url="https://198.51.100.1:$auth_port"
+          echo "$sink_port" >"$work/sink.port"
+          echo "$hy2_port" >"$work/hy2.port"
+          echo "auth_port=$auth_port sink_port=$sink_port hy2_port=$hy2_port ov_port=$ov_port" >>"$step_log"
+
+          stage="meshd init-keys"
+          srv_json="$("$meshd" init-keys --dir "$srv_keys" --authority --json 2>>"$step_log")"
+          issuer_key="$(jq -r '.issuer_key' <<<"$srv_json")"
+          sign_key="$(jq -r '.sign_key' <<<"$srv_json")"
+          box_key="$(jq -r '.box_key' <<<"$srv_json")"
+          node_id="$(jq -r '.node_id' <<<"$srv_json")"
+          overlay_pub="$(jq -r '.overlay_public' <<<"$srv_json")"
+          hy2_cert_sha256="$(jq -r '.hy2_cert_sha256' <<<"$srv_json")"
+          hy2_pubkey="$(jq -r '.hy2_public_key' <<<"$srv_json")"
+
+          stage="meshvpn keygen"
+          client_json="$(sudo "$meshvpn" keygen --state-dir "$client_state" --force --json 2>>"$step_log")"
+          client_box_pub="$(jq -r '.box_public_key' <<<"$client_json")"
+
+          stage="meshctl init"
+          net_json="$("$meshctl" --state-dir "$admin_dir" --offline --json init --name linux-smoke --overlay-prefix 100.64.0.0/10 --no-passphrase 2>>"$step_log")"
+          network_id="$(jq -r '.network_id' <<<"$net_json")"
+
+          stage="meshctl key add"
+          "$meshctl" --state-dir "$admin_dir" --offline key add --authority-issuer --public-key "$issuer_key" --label smoke-auth >>"$step_log" 2>&1
+
+          stage="meshctl authority add"
+          "$meshctl" --state-dir "$admin_dir" --offline authority add --url "$auth_url" --sign-key "$sign_key" --node-id "$node_id" >>"$step_log" 2>&1
+
+          # Use hysteria2 so no external fallback/dest host is ever referenced.
+          stage="meshctl profile add"
+          "$meshctl" --state-dir "$admin_dir" --offline profile add --id hy2-smoke --protocol hysteria2 --param sni=meshvpn-hy2 >>"$step_log" 2>&1
+
+          stage="meshctl node add"
+          "$meshctl" --state-dir "$admin_dir" --offline node add \
+            --sign-key "$sign_key" \
+            --box-key "$box_key" \
+            --role authority,entry,exit \
+            --overlay 100.64.0.1 \
+            --endpoint "ref=ep1,addr=198.51.100.1,port=$hy2_port,profile=hy2-smoke" \
+            --hy2-cert-sha256 "$hy2_cert_sha256" \
+            --hy2-pubkey "$hy2_pubkey" >>"$step_log" 2>&1
+
+          stage="meshctl user add"
+          user_json="$("$meshctl" --state-dir "$admin_dir" --offline --json user add --name smoke 2>>"$step_log")"
+          user_id="$(jq -r '.user_id' <<<"$user_json")"
+
+          stage="meshctl device add"
+          dev_json="$("$meshctl" --state-dir "$admin_dir" --offline --json device add \
+            --user "$user_id" \
+            --box-key "$client_box_pub" \
+            --kind linux \
+            --label linux-runner 2>>"$step_log")"
+          dev_id="$(jq -r '.device_id' <<<"$dev_json")"
+
+          stage="meshctl authority secrets export"
+          secrets_path="$srv_dir/authority-secrets.json"
+          "$meshctl" --state-dir "$admin_dir" --offline authority secrets export --out "$secrets_path" >>"$step_log" 2>&1
+          chmod 600 "$secrets_path"
+
+          stage="meshctl device invite"
+          invite_path="$work/invite.json"
+          "$meshctl" --state-dir "$admin_dir" --offline device invite --device "$dev_id" --out "$invite_path" >>"$step_log" 2>&1
+
+          stage="write meshd config"
+          cfg_path="$srv_dir/config.json"
+          jq -n \
+            --arg network_id "$network_id" \
+            --arg key_dir "$srv_keys" \
+            --arg data_dir "$srv_data" \
+            --arg auth_listen "198.51.100.1:$auth_port" \
+            --arg auth_url "$auth_url" \
+            --arg secrets_file "$secrets_path" \
+            --arg node_id "$node_id" \
+            --arg sign_key "$sign_key" \
+            --arg overlay_pub "$overlay_pub" \
+            --argjson ov_port "$ov_port" \
+            --arg sink_listen "127.0.0.1:$sink_port" \
+            --argjson sink_port "$sink_port" \
+            '{
+              roles: ["authority", "node"],
+              network_id: $network_id,
+              key_dir: $key_dir,
+              data_dir: $data_dir,
+              log_level: "info",
+              authority: {
+                listen_addr: $auth_listen,
+                secrets_file: $secrets_file
+              },
+              overlay: {
+                nodes: [{
+                  node_id: $node_id,
+                  public_key: $overlay_pub,
+                  listen_port: $ov_port
+                }]
+              },
+              node: {
+                is_entry: true,
+                overlay_addr: "100.64.0.1",
+                authorities: [{
+                  url: $auth_url,
+                  node_id: $node_id,
+                  sign_key: $sign_key
+                }],
+                poll_interval: "1s",
+                poll_jitter: "0s",
+                log_level: "info",
+                probe_sink: {
+                  enabled: true,
+                  listen_addr: $sink_listen,
+                  port: $sink_port,
+                  addrs: ["127.0.0.1", "100.64.0.1"]
+                }
+              }
+            }' >"$cfg_path"
+
+          stage="start meshd"
+          : >"$meshd_log"
+          : >"$meshd_err"
+          sudo ip netns exec "$srv_ns" bash -c '
+            set -euo pipefail
+            echo $$ > "$1"
+            shift
+            exec "$@"
+          ' -- "$meshd_pid" "$meshd" run --config "$cfg_path" >"$meshd_log" 2>"$meshd_err" &
+
+          stage="wait for meshd authority"
+          deadline=$((SECONDS + 30))
+          ready=0
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if [ -s "$meshd_pid" ]; then
+              spid="$(cat "$meshd_pid")"
+              if ! sudo kill -0 "$spid" 2>/dev/null; then
+                echo "meshd exited early (pid $spid)" >>"$step_log"
+                exit 1
+              fi
+            fi
+            if grep -q "authority started" "$meshd_err" 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 0.3
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "timed out waiting for meshd authority to start" >>"$step_log"
+            exit 1
+          fi
+
+          stage="meshctl sync push"
+          sudo ip netns exec "$srv_ns" "$meshctl" --state-dir "$admin_dir" sync push >>"$step_log" 2>&1
+
+          # Wait briefly for the node role to pull its NodeBundle and start the hysteria2 inbound.
+          stage="wait for meshd node"
+          sleep 3
+          spid="$(cat "$meshd_pid")"
+          if ! sudo kill -0 "$spid" 2>/dev/null; then
+            echo "meshd exited after sync push (pid $spid)" >>"$step_log"
+            exit 1
+          fi
+
+          stage="meshvpn enroll"
+          run_cli "$meshvpn" enroll "$invite_path" --state-dir "$client_state" --timeout 20s --json >>"$step_log" 2>&1
+
+      - name: Run client in netns, verify tunnel, SIGKILL recovery, down, and cleanup
+        run: |
+          set -euo pipefail
+          emit_err() {
+            local title="$1" path="$2" tail_lines="${3:-40}" tail_text=""
+            if [ -n "$path" ] && [ -f "$path" ]; then
+              tail_text="$(tr -d '\r' <"$path" | tail -n "$tail_lines")"
+            fi
+            tail_text="${tail_text: -3500}"
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s::%s\n' "$title" "${tail_text:-(no log output)}"
+          }
+
+          work="$RUNNER_TEMP/meshvpn-smoke"
+          meshvpn="$work/bin/meshvpn"
+          client_state="$work/client-state"
+          step_log="$work/smoke.log"
+          meshd_err="$work/server/meshd.err.log"
+          log1="$work/meshvpn-1.log"
+          pid1_file="$work/meshvpn-1.pid"
+          log2="$work/meshvpn-2.log"
+          pid2_file="$work/meshvpn-2.pid"
+          cli_ns="$(cat "$work/cli.ns")"
+          sink_port="$(cat "$work/sink.port")"
+          hy2_port="$(cat "$work/hy2.port")"
+          : >"$step_log"
+
+          run_cli() {
+            sudo ip netns exec "$cli_ns" unshare -m bash -c '
+              set -euo pipefail
+              mount --make-rprivate /
+              if [ -d /run/systemd/resolve ] && [ ! -L /run/systemd/resolve ]; then
+                mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/systemd/resolve
+              fi
+              if [ -d /run/dbus ] && [ ! -L /run/dbus ]; then
+                mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/dbus
+              fi
+              unset DBUS_SYSTEM_BUS_ADDRESS
+              exec "$@"
+            ' -- "$@"
+          }
+
+          start_meshvpn() {
+            local log_file="$1" pid_file="$2"
+            : >"$log_file"
+            rm -f "$pid_file"
+            sudo ip netns exec "$cli_ns" unshare -m bash -c '
+              set -euo pipefail
+              mount --make-rprivate /
+              if [ -d /run/systemd/resolve ] && [ ! -L /run/systemd/resolve ]; then
+                mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/systemd/resolve
+              fi
+              if [ -d /run/dbus ] && [ ! -L /run/dbus ]; then
+                mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/dbus
+              fi
+              unset DBUS_SYSTEM_BUS_ADDRESS
+              echo $$ > "$1"
+              shift
+              exec "$@"
+            ' -- "$pid_file" "$meshvpn" up \
+              --state-dir "$client_state" \
+              --telemetry-dir "$client_state/telemetry" \
+              --dns 127.0.0.1:53 \
+              --lan off \
+              --geo-split=false \
+              --log-level info \
+              >>"$log_file" 2>&1 &
+            WRAP_PID=$!
+            local deadline=$((SECONDS + 5))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              if [ -s "$pid_file" ]; then
+                return 0
+              fi
+              sleep 0.1
+            done
+            echo "meshvpn pid file not created: $pid_file" >>"$step_log"
+            return 1
+          }
+
+          wait_up() {
+            local log_file="$1" pid_file="$2"
+            local pid deadline=$((SECONDS + 45))
+            pid="$(cat "$pid_file")"
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              if ! sudo kill -0 "$pid" 2>/dev/null; then
+                echo "meshvpn (pid $pid) exited before reaching up state" >>"$step_log"
+                return 1
+              fi
+              if run_cli ip link show dev mvtun0 >/dev/null 2>&1 && grep -q '"msg":"up"' "$log_file" 2>/dev/null; then
+                return 0
+              fi
+              sleep 0.3
+            done
+            echo "timed out waiting for mvtun0 and up state" >>"$step_log"
+            return 1
+          }
+
+          verify_active_state() {
+            local nft_out rules route_unmarked route_marked
+            nft_out="$(run_cli nft -n list table inet meshvpn_client)"
+            grep -q "policy drop" <<<"$nft_out" || { echo "kill switch missing policy drop" >>"$step_log"; return 1; }
+            grep -q "chain dns_redirect" <<<"$nft_out" || { echo "kill switch missing dns_redirect chain" >>"$step_log"; return 1; }
+            grep -q "chain dns_guard" <<<"$nft_out" || { echo "kill switch missing dns_guard chain" >>"$step_log"; return 1; }
+            grep -qE "198\.51\.100\.1 \. (udp|17) \. ${hy2_port}\b" <<<"$nft_out" || { echo "kill switch missing hy2 endpoint 198.51.100.1/udp/$hy2_port" >>"$step_log"; return 1; }
+
+            rules="$(run_cli ip -4 rule show)"
+            grep -qE '^[[:space:]]*19797:' <<<"$rules" || { echo "missing ip rule 19797" >>"$step_log"; return 1; }
+            grep -qE '^[[:space:]]*19798:' <<<"$rules" || { echo "missing ip rule 19798" >>"$step_log"; return 1; }
+            run_cli ip -4 route show table 19798 | grep -q "mvtun0" || { echo "table 19798 missing mvtun0 default route" >>"$step_log"; return 1; }
+
+            route_unmarked="$(run_cli ip -4 route get 198.51.100.1)"
+            grep -q "dev mvtun0" <<<"$route_unmarked" || { echo "unmarked route did not target mvtun0: $route_unmarked" >>"$step_log"; return 1; }
+            route_marked="$(run_cli ip -4 route get 198.51.100.1 mark 0x4d56)"
+            grep -q "dev mv-cli0" <<<"$route_marked" || { echo "marked route did not bypass via mv-cli0: $route_marked" >>"$step_log"; return 1; }
+
+            # Host namespace must never see the client kill switch or TUN.
+            if sudo nft list table inet meshvpn_client >/dev/null 2>&1; then
+              echo "meshvpn_client table leaked into host namespace" >>"$step_log"
+              return 1
+            fi
+            if ip link show dev mvtun0 >/dev/null 2>&1; then
+              echo "mvtun0 leaked into host namespace" >>"$step_log"
+              return 1
+            fi
+          }
+
+          verify_tunnel() {
+            local deadline=$((SECONDS + 20)) body=""
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              if body="$(run_cli curl -fsS --max-time 5 "http://100.64.0.1:$sink_port/ping" 2>>"$step_log")"; then
+                body="${body%$'\r'}"
+                body="${body%$'\n'}"
+                if [ "$body" = "ok" ]; then
+                  echo "Tunnel request succeeded: body=$body" | tee -a "$step_log"
+                  return 0
+                fi
+              fi
+              sleep 0.5
+            done
+            echo "tunnel request to http://100.64.0.1:$sink_port/ping failed (last body=$body)" >>"$step_log"
+            return 1
+          }
+
+          expect_udp_drop() {
+            local host="$1" port="$2"
+            run_cli python3 -c '
+          import errno, socket, sys
+          host, port = sys.argv[1], int(sys.argv[2])
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          s.settimeout(1.5)
+          try:
+              s.sendto(b"leak-probe", (host, port))
+          except OSError as e:
+              if e.errno in (errno.EPERM, errno.EACCES) or isinstance(e, socket.timeout):
+                  print(f"drop confirmed for {host}:{port}: {e}")
+                  sys.exit(0)
+              raise
+          finally:
+              s.close()
+          raise SystemExit(f"packet to {host}:{port} was not dropped")
+          ' "$host" "$port" >>"$step_log" 2>&1
+          }
+
+          counter_packets() {
+            local name="$1"
+            run_cli nft list counter inet meshvpn_client "$name" | sed -nE 's/.*packets ([0-9]+).*/\1/p' | head -n 1
+          }
+
+          verify_clean_ns() {
+            local fam rules out cli_resolv_now
+            if run_cli nft list table inet meshvpn_client >/dev/null 2>&1; then
+              echo "leftover meshvpn_client nft table in $cli_ns" >>"$step_log"
+              return 1
+            fi
+            if run_cli ip link show dev mvtun0 >/dev/null 2>&1; then
+              echo "leftover mvtun0 device in $cli_ns" >>"$step_log"
+              return 1
+            fi
+            for fam in -4 -6; do
+              if ! rules="$(run_cli ip "$fam" rule show 2>&1)"; then
+                if [ "$fam" = "-6" ] && grep -qiE "not supported|address family" <<<"$rules"; then
+                  continue
+                fi
+                echo "ip $fam rule show failed: $rules" >>"$step_log"
+                return 1
+              fi
+              if grep -qE '^[[:space:]]*1979[5-8]:' <<<"$rules"; then
+                echo "leftover $fam policy rule in $cli_ns: $rules" >>"$step_log"
+                return 1
+              fi
+              if out="$(run_cli ip "$fam" route show table 19798 2>&1)"; then
+                if [ -n "$out" ]; then
+                  echo "leftover $fam routes in table 19798: $out" >>"$step_log"
+                  return 1
+                fi
+              else
+                if ! grep -qiE "does not exist|not found" <<<"$out"; then
+                  echo "unexpected ip $fam route show error: $out" >>"$step_log"
+                  return 1
+                fi
+              fi
+            done
+            cli_resolv_now="$(run_cli sha256sum /etc/resolv.conf | awk '{print $1}')"
+            if [ "$cli_resolv_now" != "$(cat "$work/cli-before.resolv.sha")" ]; then
+              echo "namespace /etc/resolv.conf changed" >>"$step_log"
+              return 1
+            fi
+          }
+
+          verify_clean_host() {
+            local host_resolv_now
+            if sudo nft list table inet meshvpn_client >/dev/null 2>&1; then
+              echo "meshvpn_client table present on host" >>"$step_log"
+              return 1
+            fi
+            if ip link show dev mvtun0 >/dev/null 2>&1; then
+              echo "mvtun0 present on host" >>"$step_log"
+              return 1
+            fi
+            diff -u "$work/host-before.rule4" <(ip -4 rule show) >>"$step_log" 2>&1 || { echo "host IPv4 rules changed" >>"$step_log"; return 1; }
+            if [ "$(cat "$work/host-has-v6")" = "1" ]; then
+              diff -u "$work/host-before.rule6" <(ip -6 rule show) >>"$step_log" 2>&1 || { echo "host IPv6 rules changed" >>"$step_log"; return 1; }
+            fi
+            host_resolv_now="$(sha256sum /etc/resolv.conf | awk '{print $1}')"
+            if [ "$host_resolv_now" != "$(cat "$work/host-before.resolv.sha")" ]; then
+              echo "host /etc/resolv.conf changed" >>"$step_log"
+              return 1
+            fi
+            if [ "$(cat "$work/host-has-resolved")" = "1" ]; then
+              resolvectl --no-pager status >"$work/host-after.resolvectl.raw"
+              if grep -qE 'mvtun0|198\.18\.0\.3' "$work/host-after.resolvectl.raw"; then
+                echo "host systemd-resolved still references mvtun0 or 198.18.0.3" >>"$step_log"
+                return 1
+              fi
+              grep -E '^(Global|Link |[[:space:]]*(Current Scopes|DNS Servers|DNS Domain|Default Route|LLMNR|MulticastDNS|DNSOverTLS):)' \
+                "$work/host-after.resolvectl.raw" >"$work/host-after.resolvectl" || true
+              diff -u "$work/host-before.resolvectl" "$work/host-after.resolvectl" >>"$step_log" 2>&1 || { echo "host systemd-resolved config changed" >>"$step_log"; return 1; }
+            fi
+          }
+
+          stage="init"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then
+            printf "\n--- failed step: %s (exit %d) ---\n" "$stage" "$rc" >>"$step_log"
+            for lf in "$log1" "$log2" "$meshd_err"; do
+              if [ -f "$lf" ]; then
+                printf "\n--- %s ---\n" "$(basename "$lf")" >>"$step_log"
+                tail -n 20 "$lf" >>"$step_log"
+              fi
+            done
+            cat "$step_log"
+            emit_err "Linux client smoke test failed ($stage)" "$step_log" 40
+          fi' EXIT
+
+          # Phase 1: Start meshvpn with real TUN and kill switch, verify active state and tunnel traffic.
+          stage="phase 1: start meshvpn up"
+          start_meshvpn "$log1" "$pid1_file"
+          wrap1="$WRAP_PID"
+          pid1="$(cat "$pid1_file")"
+          stage="phase 1: wait for mvtun0 and up"
+          wait_up "$log1" "$pid1_file"
+          stage="phase 1: verify kill switch and routes"
+          verify_active_state
+          stage="phase 1: verify tunnel HTTP"
+          verify_tunnel
+
+          # Phase 2: SIGKILL meshvpn and verify fail-closed state persists.
+          stage="phase 2: SIGKILL meshvpn"
+          sudo kill -KILL "$pid1"
+          set +e
+          wait "$wrap1" 2>/dev/null
+          set -e
+          if sudo kill -0 "$pid1" 2>/dev/null; then
+            echo "meshvpn pid $pid1 still alive after SIGKILL" >>"$step_log"
+            exit 1
+          fi
+          tun_gone=0
+          for _ in $(seq 1 20); do
+            if ! run_cli ip link show dev mvtun0 >/dev/null 2>&1; then
+              tun_gone=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "$tun_gone" -ne 1 ]; then
+            echo "mvtun0 still present after SIGKILL" >>"$step_log"
+            exit 1
+          fi
+
+          stage="phase 2: verify fail-closed after SIGKILL"
+          run_cli nft list table inet meshvpn_client >/dev/null
+          rules_after_kill="$(run_cli ip -4 rule show)"
+          grep -qE '^[[:space:]]*19797:' <<<"$rules_after_kill"
+          grep -qE '^[[:space:]]*19798:' <<<"$rules_after_kill"
+          expect_udp_drop 203.0.113.50 9999
+          expect_udp_drop 203.0.113.53 53
+          leaked_pkts="$(counter_packets leaked)"
+          dns_pkts="$(counter_packets dns_blocked)"
+          echo "post-SIGKILL counters: leaked=${leaked_pkts:-0} dns_blocked=${dns_pkts:-0}" | tee -a "$step_log"
+          if [ "${leaked_pkts:-0}" -lt 1 ]; then
+            echo "expected leaked counter >= 1 after SIGKILL, got ${leaked_pkts:-empty}" >>"$step_log"
+            exit 1
+          fi
+          if [ "${dns_pkts:-0}" -lt 1 ]; then
+            echo "expected dns_blocked counter >= 1 after SIGKILL, got ${dns_pkts:-empty}" >>"$step_log"
+            exit 1
+          fi
+
+          # Phase 3: Restart meshvpn directly (re-adopt leftover kill switch), verify tunnel, then clean stop + down.
+          stage="phase 3: recovery start meshvpn up"
+          start_meshvpn "$log2" "$pid2_file"
+          wrap2="$WRAP_PID"
+          pid2="$(cat "$pid2_file")"
+          stage="phase 3: wait for mvtun0 and up"
+          wait_up "$log2" "$pid2_file"
+          stage="phase 3: verify kill switch and routes"
+          verify_active_state
+          stage="phase 3: verify tunnel HTTP after recovery"
+          verify_tunnel
+
+          stage="phase 3: SIGTERM meshvpn"
+          sudo kill -TERM "$pid2"
+          term_deadline=$((SECONDS + 20))
+          while sudo kill -0 "$pid2" 2>/dev/null; do
+            if [ "$SECONDS" -ge "$term_deadline" ]; then
+              echo "timed out waiting for meshvpn (pid $pid2) to exit after SIGTERM" >>"$step_log"
+              exit 1
+            fi
+            sleep 0.25
+          done
+          wait "$wrap2"
+
+          stage="phase 3: meshvpn down"
+          run_cli "$meshvpn" down --telemetry-dir "$client_state/telemetry" >>"$step_log" 2>&1
+
+          # Phase 4: Verify no leftover routes, rules, nftables table, TUN or DNS changes.
+          stage="phase 4: verify namespace cleanup"
+          verify_clean_ns
+          stage="phase 4: verify host untouched"
+          verify_clean_host
+          echo "Linux smoke test passed: tunnel, SIGKILL fail-closed, recovery, down, and cleanup verified."
+
+      - name: Teardown
+        if: always()
+        run: |
+          set +e
+          work="$RUNNER_TEMP/meshvpn-smoke"
+          meshvpn="$work/bin/meshvpn"
+          for pf in "$work/meshvpn-1.pid" "$work/meshvpn-2.pid" "$work/server/meshd.pid"; do
+            if [ -s "$pf" ]; then
+              pid="$(cat "$pf")"
+              sudo kill -KILL "$pid" >/dev/null 2>&1
+            fi
+          done
+          if [ -s "$work/cli.ns" ]; then
+            cli_ns="$(cat "$work/cli.ns")"
+            if [ -x "$meshvpn" ] && ip netns list | grep -Eq "^${cli_ns}([[:space:]]|$)"; then
+              sudo ip netns exec "$cli_ns" unshare -m bash -c '
+                mount --make-rprivate /
+                if [ -d /run/systemd/resolve ] && [ ! -L /run/systemd/resolve ]; then
+                  mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/systemd/resolve
+                fi
+                if [ -d /run/dbus ] && [ ! -L /run/dbus ]; then
+                  mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/dbus
+                fi
+                unset DBUS_SYSTEM_BUS_ADDRESS
+                exec "$1" down --telemetry-dir "$2"
+              ' -- "$meshvpn" "$work/client-state/telemetry" >/dev/null 2>&1
+            fi
+            sudo ip netns del "$cli_ns" >/dev/null 2>&1
+            sudo rm -rf "/etc/netns/$cli_ns" >/dev/null 2>&1
+          fi
+          if [ -s "$work/srv.ns" ]; then
+            srv_ns="$(cat "$work/srv.ns")"
+            sudo ip netns del "$srv_ns" >/dev/null 2>&1
+          fi
+          exit 0
