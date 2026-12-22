@@ -333,7 +333,7 @@ and redact proxy credentials from error status text.
 
 A new bundle is applied in place: kept paths keep their state and connections, changed paths
 are rebuilt, removed ones closed. On Linux the kill switch first allows old ∪ new entries and
-narrows to the new set afterwards; on Windows paths to new entries wait for a restart.
+narrows to the new set afterwards; on Windows the same widen-then-narrow update is applied to the WFP filters.
 A signed bundle without the device's credentials closes every path (kill switch stays);
 401/403 from authorities is logged and does not stop the client.
 `meshvpn bundle update` still works: it uses the tunnel advertised in `tunnel.json`, all
