@@ -15,8 +15,9 @@ defaults:
     shell: bash
 
 env:
-  # Must match CLIENT_TAGS in Makefile.
+  # Must match CLIENT_TAGS and SERVER_TAGS in Makefile.
   CLIENT_TAGS: "with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor"
+  SERVER_TAGS: "with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor"
   FLUTTER_VERSION: "3.50.4"
   FLUTTER_COMMIT: "fd84ba6db81a704a5cc59ea539c3ecc244c930b3"
 
@@ -153,6 +154,150 @@ jobs:
             fi
           fi
           exit "$rc"
+
+  core-server:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Configure git
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      - name: Fetch engine sources
+        run: |
+          set -euo pipefail
+          if ! python3 -c 'import json, sys' >/dev/null 2>&1; then
+            if ! command -v python >/dev/null 2>&1; then
+              echo "python3 and python are unavailable" >&2
+              exit 1
+            fi
+            shim_dir="$RUNNER_TEMP/bin"
+            mkdir -p "$shim_dir"
+            printf '#!/usr/bin/env bash\nexec python "$@"\n' > "$shim_dir/python3"
+            chmod +x "$shim_dir/python3"
+            export PATH="$shim_dir:$PATH"
+          fi
+          bash engine/third_party/fetch.sh
+      - name: Test core and server packages
+        run: |
+          set -euo pipefail
+          run_go_test() {
+            local label="$1"
+            local dir="$2"
+            shift 2
+            local log clean rc annots emitted pkgs limit pkg_count
+            log="$(mktemp)"
+            clean="$(mktemp)"
+            echo "::group::go test ${label}"
+            set +e
+            (cd "$dir" && go test -count=1 "$@") 2>&1 | tee "$log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              tr -d '\r' <"$log" >"$clean"
+              annots="$(awk -v pfx="${label}: " '
+                function esc(s) {
+                  gsub(/%/, "%25", s)
+                  gsub(/\r/, "%0D", s)
+                  gsub(/\n/, "%0A", s)
+                  return s
+                }
+                function trim(s) {
+                  sub(/^[[:space:]]+/, "", s)
+                  sub(/[[:space:]]+$/, "", s)
+                  return s
+                }
+                function flush() {
+                  if (cur != "" && !seen[cur]++) {
+                    order[++n] = cur
+                    msg[cur] = curmsg
+                  }
+                  cur = ""
+                  curmsg = ""
+                  lines = 0
+                }
+                /^[[:space:]]*--- FAIL: / {
+                  flush()
+                  line = $0
+                  sub(/^[[:space:]]*--- FAIL: /, "", line)
+                  sub(/[[:space:]].*$/, "", line)
+                  cur = line
+                  next
+                }
+                /^[[:space:]]*--- (PASS|SKIP): / || /^=== (RUN|PAUSE|CONT) / || /^(FAIL|ok|PASS)([[:space:]]|$)/ || /^panic:/ {
+                  flush()
+                  next
+                }
+                cur != "" {
+                  t = trim($0)
+                  if (t != "" && lines < 5) {
+                    if (length(t) > 240) {
+                      t = substr(t, 1, 237) "..."
+                    }
+                    curmsg = (curmsg == "" ? t : curmsg "\n" t)
+                    lines++
+                  }
+                }
+                END {
+                  flush()
+                  for (i = 1; i <= n && i <= 7; i++) {
+                    name = order[i]
+                    if (msg[name] != "") {
+                      print "::error title=Test failed::" esc(pfx name ": " msg[name])
+                    } else {
+                      print "::error title=Test failed::" esc(pfx name)
+                    }
+                  }
+                  if (n > 7) {
+                    rest = ""
+                    for (i = 8; i <= n; i++) {
+                      rest = (rest == "" ? order[i] : rest ", " order[i])
+                    }
+                    print "::error title=More failed tests::" esc(pfx rest)
+                  }
+                }
+              ' "$clean")"
+              emitted=0
+              if [ -n "$annots" ]; then
+                printf '%s\n' "$annots"
+                emitted="$(awk 'END{print NR}' <<<"$annots")"
+              fi
+              pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*\[.*failed\])$/\1/p' "$clean" | awk '!seen[$0]++')"
+              if [ "$emitted" -eq 0 ] && [ -z "$pkgs" ]; then
+                pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*)$/\1/p' "$clean" | awk '!seen[$0]++')"
+              fi
+              if [ -n "$pkgs" ] && [ "$emitted" -lt 9 ]; then
+                limit=$((9 - emitted))
+                awk -v lim="$limit" -v pfx="${label}: " 'NR<=lim { print "::error title=Package failed::" pfx $0 }' <<<"$pkgs"
+                pkg_count="$(awk 'END{print NR}' <<<"$pkgs")"
+                if [ "$pkg_count" -gt "$limit" ]; then
+                  emitted=9
+                else
+                  emitted=$((emitted + pkg_count))
+                fi
+              fi
+              if [ "$emitted" -eq 0 ]; then
+                echo "::error title=Go tests failed::${label}: go test exited with ${rc}"
+              fi
+            fi
+            rm -f "$log" "$clean"
+            return "$rc"
+          }
+          overall=0
+          run_go_test core core ./... || overall=1
+          run_go_test server server -tags "$SERVER_TAGS" ./... || overall=1
+          exit "$overall"
 
   flutter:
     runs-on: windows-latest
