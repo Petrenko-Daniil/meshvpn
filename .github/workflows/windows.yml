@@ -154,6 +154,130 @@ jobs:
             fi
           fi
           exit "$rc"
+      - name: Build Windows client package
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/meshvpn-pkg-bin"
+          dist_dir="$RUNNER_TEMP/meshvpn-pkg-dist"
+          rm -rf "$bin_dir" "$dist_dir"
+          mkdir -p "$bin_dir/windows-amd64"
+          (cd core && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$bin_dir/windows-amd64/" ./cmd/meshctl)
+          (cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "$CLIENT_TAGS" -o "$bin_dir/windows-amd64/" ./cmd/...)
+          py=python3
+          if ! python3 -c 'import sys' >/dev/null 2>&1; then
+            if ! command -v python >/dev/null 2>&1; then
+              echo "python3 and python are unavailable" >&2
+              exit 1
+            fi
+            py=python
+          fi
+          "$py" tools/dist.py --version ci --platform windows-amd64 --bin-dir "$bin_dir" --dist-dir "$dist_dir"
+          (cd "$dist_dir" && sha256sum -c SHA256SUMS)
+      - name: Test Windows package install and uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          $zipPath = Join-Path $env:RUNNER_TEMP 'meshvpn-pkg-dist\meshvpn-ci-windows-amd64.zip'
+          $extractRoot = Join-Path $env:RUNNER_TEMP 'meshvpn-pkg-extract'
+          $pkgDir = Join-Path $extractRoot 'meshvpn-ci-windows-amd64'
+          $installDir = Join-Path $env:ProgramFiles 'MeshVPN'
+          $stateDir = Join-Path $env:ProgramData 'MeshVPN'
+          $wfpXml = Join-Path $env:RUNNER_TEMP 'meshvpn-wfp-state.xml'
+
+          if (Test-Path -LiteralPath $extractRoot) {
+              Remove-Item -LiteralPath $extractRoot -Recurse -Force
+          }
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $extractRoot -Force
+
+          foreach ($name in @('meshvpn.exe', 'meshctl.exe', 'install.ps1', 'uninstall.ps1', 'fetch-wintun.ps1', 'README.md')) {
+              $p = Join-Path $pkgDir $name
+              if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+                  throw "Missing expected package file: $name"
+              }
+          }
+          if (Test-Path -LiteralPath (Join-Path $pkgDir 'wintun.dll')) {
+              throw 'Package must not bundle wintun.dll.'
+          }
+
+          $installScript = Join-Path $pkgDir 'install.ps1'
+          $uninstallScript = Join-Path $pkgDir 'uninstall.ps1'
+
+          try {
+              # First install (without enrolling: service is registered, not started).
+              & $installScript
+              if (-not (Test-Path -LiteralPath (Join-Path $installDir 'meshvpn.exe') -PathType Leaf)) {
+                  throw "meshvpn.exe was not installed to $installDir"
+              }
+              $svc = Get-Service -Name 'MeshVPN' -ErrorAction SilentlyContinue
+              if ($null -eq $svc) {
+                  throw 'MeshVPN service was not registered by install.ps1'
+              }
+              if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                  throw "Expected MeshVPN service to stay Stopped without enrollment, got: $($svc.Status)"
+              }
+              $acl = Get-Acl -LiteralPath $stateDir
+              if (-not $acl.AreAccessRulesProtected) {
+                  throw "Expected protected DACL on $stateDir (SDDL: $($acl.Sddl))"
+              }
+              $allowedSids = @('S-1-5-18', 'S-1-5-32-544')
+              $seenSids = @()
+              foreach ($rule in $acl.Access) {
+                  $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+                  if ($allowedSids -notcontains $sid) {
+                      throw "Unexpected ACE for $sid ($($rule.IdentityReference)) on $stateDir (SDDL: $($acl.Sddl))"
+                  }
+                  $seenSids += $sid
+              }
+              foreach ($req in $allowedSids) {
+                  if ($seenSids -notcontains $req) {
+                      throw "Missing required ACE for $req on $stateDir (SDDL: $($acl.Sddl))"
+                  }
+              }
+
+              # Second install verifies idempotency.
+              & $installScript
+              $svc = Get-Service -Name 'MeshVPN' -ErrorAction SilentlyContinue
+              if ($null -eq $svc -or $svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                  throw 'Idempotent reinstall did not leave MeshVPN service registered and Stopped.'
+              }
+          } finally {
+              # Always uninstall so nothing leaks on the runner; also run twice for idempotency.
+              & $uninstallScript -Purge
+              & $uninstallScript -Purge
+          }
+
+          if ($null -ne (Get-Service -Name 'MeshVPN' -ErrorAction SilentlyContinue)) {
+              throw 'MeshVPN service still exists after uninstall.'
+          }
+          if (Test-Path -LiteralPath $installDir) {
+              throw "Install directory still exists after uninstall: $installDir"
+          }
+          if (Test-Path -LiteralPath $stateDir) {
+              throw "State directory still exists after uninstall -Purge: $stateDir"
+          }
+          if ($null -ne (Get-Process -Name 'meshvpn' -ErrorAction SilentlyContinue)) {
+              throw 'meshvpn process is still running after uninstall.'
+          }
+          if ($null -ne (Get-NetAdapter -Name 'mvtun0' -ErrorAction SilentlyContinue)) {
+              throw 'mvtun0 adapter still exists after uninstall.'
+          }
+
+          try {
+              & netsh.exe wfp show state "file=$wfpXml" | Out-Null
+              if ($LASTEXITCODE -ne 0) {
+                  throw "netsh wfp show state failed with exit code $LASTEXITCODE"
+              }
+              $wfpText = Get-Content -LiteralPath $wfpXml -Raw
+              foreach ($guid in @('1c2d152e-7342-429d-a123-dc05a934df44', 'bb2141b0-0f53-4848-80de-f1d4adc393eb')) {
+                  if ($wfpText -match [regex]::Escape($guid)) {
+                      throw "Leftover MeshVPN WFP object found after uninstall: $guid"
+                  }
+              }
+          } finally {
+              Remove-Item -LiteralPath $wfpXml -Force -ErrorAction SilentlyContinue
+          }
 
   core-server:
     runs-on: windows-latest
