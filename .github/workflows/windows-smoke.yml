@@ -2,6 +2,12 @@ name: windows-smoke
 
 on:
   workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/windows-smoke.yml
+      - client
+      - server
   schedule:
     - cron: "0 4 * * *"
 
