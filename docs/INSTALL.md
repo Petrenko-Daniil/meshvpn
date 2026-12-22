@@ -64,7 +64,8 @@ meshvpn help   # prints the usage summary
    ```
 
    The printed `box_public_key` is the value the operator passes to `meshctl device add --box-key`
-   (see section 4.4). This is the flow the CLI help implies. It has not been tested end to end.
+   (see section 4.4). This flow (`keygen` -> `device add --box-key` -> `device invite` -> `enroll`)
+   is verified end to end on loopback by `TestInstallDocEndToEnd` in `lab/e2e`.
 
 2. The operator sends you an invite, either a file (`invite.json`) or a `meshvpn-invite:...`
    URI. Enroll with it:
@@ -104,6 +105,12 @@ sudo meshvpn bundle update
 ```
 
 A running enrolled client also polls for bundle updates on its own (see `docs/CLIENT.md` §10.1).
+
+For proxy-only mode without TUN or root privileges, run the local mixed SOCKS5/HTTP inbound:
+
+```sh
+meshvpn run --state-dir DIR --listen 127.0.0.1:1080
+```
 
 ### 3.4 Run as a systemd service (Linux)
 
@@ -225,6 +232,18 @@ in `init` or `authority add` prints a warning, and `device invite` refuses it wi
 sign_key or node_id" unless you pin it or explicitly opt in with `--webpki` (only for CA-trusted
 TLS certificates).
 
+Before starting a live authority or registering node endpoints, admit the authority's issuer key
+on the trust chain, export the authority secrets file (mode `0600`) that `meshd` references via
+`authority.secrets_file`, and define at least one transport profile:
+
+```sh
+meshctl key add --authority-issuer --public-key <64-hex issuer_key> --label node-1-issuer
+meshctl authority secrets export --out authority-secrets.json
+meshctl profile add --id p-vision --protocol vless \
+  --param security=reality --param sni=reality.example \
+  --param flow=xtls-rprx-vision --param dest=192.0.2.20:443
+```
+
 Register a node:
 
 ```sh
@@ -243,10 +262,19 @@ meshctl bundle export --id <device_id> --out device.bundle     # optional: signe
 ```
 
 `device add` needs `--user` (the `user_id` from `user add`). `--kind` is `android`, `windows`,
-`linux` or `openwrt`. The invite file is a secret. Send it to the client over a private channel.
+`linux` or `openwrt`. `device invite --out invite.json` writes the JSON file with mode `0600` and
+also prints the `meshvpn-invite:...` URI to stdout. The invite is a secret; send it to the client
+over a private channel.
 
-Push the owner's operations to the authorities with `meshctl sync push`. This was not tested
-against a live authority.
+Push the owner's operations to the authorities with `meshctl sync push` (verified against a live
+loopback authority by `TestInstallDocEndToEnd` in `lab/e2e`).
+
+To revoke a device (cutting off its subscription link, `bundle update`, and active tunnel once the
+node polls the revocation):
+
+```sh
+meshctl device revoke --id <device_id>
+```
 
 Verified locally (offline mode, scratch state directory): `init`, `user add`, `device add`,
 `device invite` (pinned and `--webpki`), `bundle export`, `status`. The client's `keygen` ran,
@@ -312,8 +340,9 @@ The desktop GUI is a read-only status app. It cannot connect or disconnect. Use 
   `explain` queries.
 - **No signed packages.** The archives are not signed and there is no MSI or deb/rpm package.
   The Linux and Windows installers are scripts, not native packages.
-- **Server and CLI are pre-alpha.** Owner-side online flow (`sync push`) and uninstall were not
-  exercised against a live authority.
+- **Server and CLI are pre-alpha.** `install.sh uninstall` was not exercised end to end (the
+  loopback owner/authority/node/client flow including `sync push` and device revocation is covered
+  by `TestInstallDocEndToEnd` in `lab/e2e`).
 - **Wire formats are `v0-draft`.** Versions may break compatibility.
 
 ## 7. Verification log
@@ -333,6 +362,13 @@ Checked on this repository at the time of writing:
 - `meshvpn keygen` and `meshvpn enroll` run locally (enroll stops at the unreachable authority).
 - `meshvpn up`, `down`, the systemd unit and the Windows service were **not** run (they need
   root or a Windows host).
+- `lab/e2e` `TestInstallDocEndToEnd` runs the full loopback flow with real built `meshctl`,
+  `meshd`, and `meshvpn` binaries: `meshd init-keys`, `meshvpn keygen`, `meshctl init`,
+  `key add --authority-issuer`, `authority secrets export`, `profile add`, `user add`,
+  `device add`, `node add`, `sync push`, `status`, `device invite`, `meshvpn enroll`,
+  `meshvpn run` (no TUN), SOCKS5/HTTP proxy traffic, `meshvpn status --json`, subscription fetch
+  (`?format=links` with ETag/304 and `?format=singbox`), and `device revoke` cut-off (subscription
+  404, `bundle update` failure, running and restarted client blocked).
 - Client packages: the flags in sections 3.4 and 5 were compared with `install.sh --help`,
   `uninstall.sh --help` and the `param` blocks of `install.ps1` and `uninstall.ps1`. The installers
   were not run on a host.
