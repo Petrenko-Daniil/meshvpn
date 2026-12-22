@@ -5,7 +5,7 @@
 ## Outputs
 
 - `dist/meshvpn-<VERSION>-linux-amd64.tar.gz` — contains `meshvpn-<VERSION>-linux-amd64/{meshctl,meshd,meshvpn}`
-- `dist/meshvpn-<VERSION>-windows-amd64.zip` — contains `meshvpn-<VERSION>-windows-amd64/{meshctl.exe,meshvpn.exe}`
+- `dist/meshvpn-<VERSION>-windows-amd64.zip` — contains `meshvpn-<VERSION>-windows-amd64/{README.md,fetch-wintun.ps1,install.ps1,meshctl.exe,meshvpn.exe,uninstall.ps1}` (extras bundled from `client/packaging/windows/`, overridable via `tools/dist.py --windows-extras-dir`; no `wintun.dll` binary is committed because `sing-tun` embeds Wintun 0.14.1)
 - `dist/SHA256SUMS` — SHA-256 digests sorted by archive filename
 
 Verify locally with:

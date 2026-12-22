@@ -65,12 +65,25 @@ def validate_version(version: str) -> str:
     return version
 
 
-def list_files(platform_dir: Path) -> list[Path]:
+DEFAULT_WINDOWS_EXTRAS_DIR = Path(__file__).resolve().parent.parent / "client" / "packaging" / "windows"
+
+
+def list_files(platform_dir: Path, extras_dir: Path | None = None) -> list[Path]:
     if not platform_dir.is_dir():
         raise FileNotFoundError(f"missing build output directory: {platform_dir}")
     files = sorted((p for p in platform_dir.iterdir() if p.is_file()), key=lambda p: p.name)
     if not files:
         raise FileNotFoundError(f"no binaries found in {platform_dir}")
+    if extras_dir is not None:
+        if not extras_dir.is_dir():
+            raise FileNotFoundError(f"missing extras directory: {extras_dir}")
+        seen = {p.name for p in files}
+        for p in sorted((p for p in extras_dir.iterdir() if p.is_file()), key=lambda p: p.name):
+            if p.name in seen:
+                raise ValueError(f"duplicate archive entry {p.name!r} in {extras_dir}")
+            seen.add(p.name)
+            files.append(p)
+        files.sort(key=lambda p: p.name)
     return files
 
 
@@ -157,6 +170,19 @@ def main() -> int:
     parser.add_argument("--version", required=True, help="Version label for archive names")
     parser.add_argument("--bin-dir", required=True, type=Path, help="Input directory from make build")
     parser.add_argument("--dist-dir", required=True, type=Path, help="Output directory for archives")
+    parser.add_argument(
+        "--windows-extras-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of extra files to bundle in the windows-amd64 zip (defaults to client/packaging/windows when present)",
+    )
+    parser.add_argument(
+        "--platform",
+        action="append",
+        choices=[p for p, _ in PLATFORMS],
+        default=None,
+        help="Limit packaging to the given platform (repeatable; defaults to all platforms)",
+    )
     args = parser.parse_args()
 
     version = validate_version(args.version)
@@ -164,6 +190,15 @@ def main() -> int:
 
     bin_dir = args.bin_dir.resolve()
     dist_dir = args.dist_dir.resolve()
+    selected = set(args.platform) if args.platform else {p for p, _ in PLATFORMS}
+    if args.windows_extras_dir is not None:
+        win_extras: Path | None = args.windows_extras_dir.resolve()
+        if not win_extras.is_dir():
+            raise FileNotFoundError(f"missing windows extras directory: {win_extras}")
+    elif DEFAULT_WINDOWS_EXTRAS_DIR.is_dir():
+        win_extras = DEFAULT_WINDOWS_EXTRAS_DIR
+    else:
+        win_extras = None
 
     if dist_dir.exists():
         shutil.rmtree(dist_dir)
@@ -171,7 +206,10 @@ def main() -> int:
 
     archives: list[Path] = []
     for platform, ext in PLATFORMS:
-        files = list_files(bin_dir / platform)
+        if platform not in selected:
+            continue
+        extras = win_extras if platform == "windows-amd64" else None
+        files = list_files(bin_dir / platform, extras_dir=extras)
         prefix = f"meshvpn-{version}-{platform}"
         archive_path = dist_dir / f"{prefix}.{ext}"
         if ext == "tar.gz":
