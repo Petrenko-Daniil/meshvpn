@@ -47,3 +47,4 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0037](0037-admin-stack-laravel-for-go.md) | Admin backend on Laravel for Go; Vue web admin (supersedes stack parts of ADR-0034) | proposed |
 | [0038](0038-node-to-authority-reports.md) | Node-to-authority authenticated reports (`StateRecord`, `POST /v1/state`, billing period) | proposed |
 | [0039](0039-local-agent-api.md) | Local agent IPC API (Unix socket / named pipe) | proposed |
+| [0040](0040-central-routing-rules.md) | Central routing rules with ordered action chains | proposed |
