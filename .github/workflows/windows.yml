@@ -67,21 +67,75 @@ jobs:
           set -e
           if [ "$rc" -ne 0 ]; then
             tr -d '\r' <"$log" >"$clean"
-            tests="$(sed -nE 's/^[[:space:]]*--- FAIL: ([^[:space:]]+).*/\1/p' "$clean" | awk '!seen[$0]++')"
+            annots="$(awk '
+              function esc(s) {
+                gsub(/%/, "%25", s)
+                gsub(/\r/, "%0D", s)
+                gsub(/\n/, "%0A", s)
+                return s
+              }
+              function trim(s) {
+                sub(/^[[:space:]]+/, "", s)
+                sub(/[[:space:]]+$/, "", s)
+                return s
+              }
+              function flush() {
+                if (cur != "" && !seen[cur]++) {
+                  order[++n] = cur
+                  msg[cur] = curmsg
+                }
+                cur = ""
+                curmsg = ""
+                lines = 0
+              }
+              /^[[:space:]]*--- FAIL: / {
+                flush()
+                line = $0
+                sub(/^[[:space:]]*--- FAIL: /, "", line)
+                sub(/[[:space:]].*$/, "", line)
+                cur = line
+                next
+              }
+              /^[[:space:]]*--- (PASS|SKIP): / || /^=== (RUN|PAUSE|CONT) / || /^(FAIL|ok|PASS)([[:space:]]|$)/ || /^panic:/ {
+                flush()
+                next
+              }
+              cur != "" {
+                t = trim($0)
+                if (t != "" && lines < 5) {
+                  if (length(t) > 240) {
+                    t = substr(t, 1, 237) "..."
+                  }
+                  curmsg = (curmsg == "" ? t : curmsg "\n" t)
+                  lines++
+                }
+              }
+              END {
+                flush()
+                for (i = 1; i <= n && i <= 7; i++) {
+                  name = order[i]
+                  if (msg[name] != "") {
+                    print "::error title=Test failed::" esc(name ": " msg[name])
+                  } else {
+                    print "::error title=Test failed::" esc(name)
+                  }
+                }
+                if (n > 7) {
+                  rest = ""
+                  for (i = 8; i <= n; i++) {
+                    rest = (rest == "" ? order[i] : rest ", " order[i])
+                  }
+                  print "::error title=More failed tests::" esc(rest)
+                }
+              }
+            ' "$clean")"
             emitted=0
-            if [ -n "$tests" ]; then
-              count="$(awk 'END{print NR}' <<<"$tests")"
-              awk 'NR<=7 { print "::error title=Test failed::" $0 }' <<<"$tests"
-              if [ "$count" -gt 7 ]; then
-                rest="$(awk 'NR>7 { if (n++) printf ", "; printf "%s", $0 }' <<<"$tests")"
-                echo "::error title=More failed tests::${rest}"
-                emitted=8
-              else
-                emitted="$count"
-              fi
+            if [ -n "$annots" ]; then
+              printf '%s\n' "$annots"
+              emitted="$(awk 'END{print NR}' <<<"$annots")"
             fi
             pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*\[.*failed\])$/\1/p' "$clean" | awk '!seen[$0]++')"
-            if [ -z "$tests" ] && [ -z "$pkgs" ]; then
+            if [ "$emitted" -eq 0 ] && [ -z "$pkgs" ]; then
               pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*)$/\1/p' "$clean" | awk '!seen[$0]++')"
             fi
             if [ -n "$pkgs" ] && [ "$emitted" -lt 9 ]; then
@@ -154,14 +208,70 @@ jobs:
           set -e
           if [ "$rc" -ne 0 ]; then
             tr -d '\r' <"$log" >"$clean"
-            tests="$(sed -nE 's/^[0-9]+:[0-9]+ \+[0-9]+( ~[0-9]+)? -[0-9]+: (.*) \[E\]$/\2/p' "$clean" | awk '!seen[$0]++')"
-            if [ -n "$tests" ]; then
-              count="$(awk 'END{print NR}' <<<"$tests")"
-              awk 'NR<=7 { print "::error title=Flutter test failed::" $0 }' <<<"$tests"
-              if [ "$count" -gt 7 ]; then
-                rest="$(awk 'NR>7 { if (n++) printf ", "; printf "%s", $0 }' <<<"$tests")"
-                echo "::error title=More failed Flutter tests::${rest}"
-              fi
+            annots="$(awk '
+              function esc(s) {
+                gsub(/%/, "%25", s)
+                gsub(/\r/, "%0D", s)
+                gsub(/\n/, "%0A", s)
+                return s
+              }
+              function trim(s) {
+                sub(/^[[:space:]]+/, "", s)
+                sub(/[[:space:]]+$/, "", s)
+                return s
+              }
+              function flush() {
+                if (cur != "" && !seen[cur]++) {
+                  order[++n] = cur
+                  msg[cur] = curmsg
+                }
+                cur = ""
+                curmsg = ""
+                lines = 0
+              }
+              /^[0-9]+:[0-9]+ \+[0-9]+( ~[0-9]+)? -[0-9]+: .* \[E\]$/ {
+                flush()
+                line = $0
+                sub(/^[0-9]+:[0-9]+ \+[0-9]+( ~[0-9]+)? -[0-9]+: /, "", line)
+                sub(/ \[E\]$/, "", line)
+                cur = line
+                next
+              }
+              /^[0-9]+:[0-9]+ \+[0-9]+/ || /^To run this test again/ || /^Some tests failed/ {
+                flush()
+                next
+              }
+              cur != "" {
+                t = trim($0)
+                if (t != "" && lines < 5) {
+                  if (length(t) > 240) {
+                    t = substr(t, 1, 237) "..."
+                  }
+                  curmsg = (curmsg == "" ? t : curmsg "\n" t)
+                  lines++
+                }
+              }
+              END {
+                flush()
+                for (i = 1; i <= n && i <= 7; i++) {
+                  name = order[i]
+                  if (msg[name] != "") {
+                    print "::error title=Flutter test failed::" esc(name ": " msg[name])
+                  } else {
+                    print "::error title=Flutter test failed::" esc(name)
+                  }
+                }
+                if (n > 7) {
+                  rest = ""
+                  for (i = 8; i <= n; i++) {
+                    rest = (rest == "" ? order[i] : rest ", " order[i])
+                  }
+                  print "::error title=More failed Flutter tests::" esc(rest)
+                }
+              }
+            ' "$clean")"
+            if [ -n "$annots" ]; then
+              printf '%s\n' "$annots"
             else
               echo "::error title=Flutter test failed::flutter test (exit ${rc})"
             fi
