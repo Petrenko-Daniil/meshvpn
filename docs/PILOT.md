@@ -8,7 +8,8 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
 
 - [ ] Download `meshvpn-<VERSION>-linux-amd64.tar.gz` and `SHA256SUMS`.
 - [ ] Run `sha256sum -c SHA256SUMS` and confirm `OK`.
-- [ ] Extract and confirm `meshctl`, `meshd`, and `meshvpn` are executable.
+- [ ] Extract and confirm `meshctl`, `meshd`, and `meshvpn` are executable. The archive also
+      contains `install.sh` and `uninstall.sh` (client package, see INSTALL.md section 3.4).
 - [ ] Run `./meshd version` and `./meshctl version`; note the version and commit.
 
 ## 2. Server (`meshd`)
@@ -23,9 +24,12 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
 
 ## 3. Client enroll and connect (`meshvpn`)
 
-- [ ] Run `sudo meshvpn keygen` and send only `box_public_key` to the operator.
-- [ ] Run `sudo meshvpn enroll invite.json` (or `meshvpn-invite:...` URI).
-- [ ] Start the unit (`sudo systemctl enable --now meshvpn`) or run `sudo meshvpn up`.
+- [ ] Run `sudo ./meshvpn keygen` (from the archive directory, before installing) and send only
+      `box_public_key` to the operator.
+- [ ] Run `sudo ./meshvpn enroll invite.json` (or `meshvpn-invite:...` URI).
+- [ ] Run `sudo ./install.sh --dry-run` from the extracted archive, review the actions, then run
+      `sudo ./install.sh`. It installs the unit and starts `meshvpn` (use `--no-start` to skip the
+      start). Alternatively, run `sudo meshvpn up` by hand.
 - [ ] Confirm `sudo meshvpn status --json` shows `"state": "connected"` and contains no
       IPs, keys, SNIs, or credentials.
 - [ ] Verify normal traffic works and DNS resolves inside the tunnel.

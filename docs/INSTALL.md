@@ -18,11 +18,13 @@ There are three binaries:
 
 `make dist` packages them (see [DIST.md](DIST.md)):
 
-- `dist/meshvpn-<VERSION>-linux-amd64.tar.gz` contains `meshctl`, `meshd`, `meshvpn`.
-- `dist/meshvpn-<VERSION>-windows-amd64.zip` contains `meshctl.exe`, `meshvpn.exe` (no `meshd`).
+- `dist/meshvpn-<VERSION>-linux-amd64.tar.gz` contains `meshctl`, `meshd`, `meshvpn`, and the
+  client's systemd unit with `install.sh` and `uninstall.sh` (from `client/packaging/systemd`).
+- `dist/meshvpn-<VERSION>-windows-amd64.zip` contains `meshctl.exe`, `meshvpn.exe` (no `meshd`),
+  and `install.ps1`, `uninstall.ps1`, `fetch-wintun.ps1` (from `client/packaging/windows`).
 - `dist/SHA256SUMS` lists the digests. Check them with `cd dist && sha256sum -c SHA256SUMS`.
 
-There are no installers, signatures or package repositories yet.
+The archives are not signed and there are no package repositories yet.
 
 ## 2. Build from source
 
@@ -105,24 +107,36 @@ A running enrolled client also polls for bundle updates on its own (see `docs/CL
 
 ### 3.4 Run as a systemd service (Linux)
 
-The unit file is `client/packaging/systemd/meshvpn.service`. The steps are in
-`client/packaging/systemd/README.md`:
+The Linux archive contains the unit file and an installer. Run them from the extracted archive,
+where `meshvpn` sits next to `install.sh` (see `client/packaging/systemd/README.md`).
 
 ```sh
-sudo install -m 0644 meshvpn.service /etc/systemd/system/meshvpn.service
-sudo install -d -m 0700 /etc/meshvpn
-sudo install -m 0600 paths.json /etc/meshvpn/paths.json   # the unit's ExecStart reads this file
-sudo systemctl daemon-reload
-sudo systemctl enable --now meshvpn
+sudo ./meshvpn keygen                # prints box_public_key for `meshctl device add`
+sudo ./meshvpn enroll invite.json    # or a `meshvpn-invite:...` URI; enrolls before install
+sudo ./install.sh --dry-run          # prints every action, changes nothing
+sudo ./install.sh                    # installs the binary and the unit, then enables and starts the service
 ```
 
-To use the enrolled bundle instead of `paths.json`, add a drop-in that resets `ExecStart` to
-`/usr/bin/meshvpn up` (`sudo systemctl edit meshvpn`). Reload geo lists with
-`sudo systemctl reload meshvpn`. Stop cleanly with `sudo systemctl stop meshvpn`, which runs
-`meshvpn down` after a successful stop.
+`install.sh` installs `/usr/bin/meshvpn`, `/etc/systemd/system/meshvpn.service`, and a drop-in
+that runs `meshvpn up`. `meshvpn up` uses the enrolled bundle in `/var/lib/meshvpn` and falls back
+to `/etc/meshvpn/paths.json` when there is no enrollment. Useful options (from
+`./install.sh --help`):
 
-To remove the service, run `sudo systemctl disable --now meshvpn`. Remove the unit file, and if
-the kill switch is still active, run `sudo meshvpn down`.
+- `--paths FILE` / `--bundle FILE`: copy a legacy `paths.json` or an offline bundle into
+  `/etc/meshvpn` (mode 0600) and pass it to `up`.
+- `--lan`, `--dns`, `--no-geo-split`, `--geo-dir`, `--log-level`, `--tun`: passed to `meshvpn up`.
+- `--no-enable`, `--no-start`: skip enabling or starting the service. `--start` forces a start even
+  when no enrollment or paths file is present yet.
+- `--destdir DIR`: stage the files under a fake root. It does not run `systemctl` or touch the
+  network. Use it to test the installer.
+
+Reload geo lists with `sudo systemctl reload meshvpn`. Stop cleanly with
+`sudo systemctl stop meshvpn`, which runs `meshvpn down` after a successful stop.
+
+To remove the client, run `sudo ./uninstall.sh` from the archive. It stops and disables the
+service, runs `meshvpn down`, and removes the binary and unit. It keeps `/etc/meshvpn` and
+`/var/lib/meshvpn`. Add `--purge` to delete configuration, keys and enrollment too. If the kill
+switch is still active afterwards, run `sudo meshvpn down`.
 
 ## 4. Operator: install a server
 
@@ -248,29 +262,37 @@ Windows support is **not tested end to end**. The Windows build compiles and `ma
 vets the packages, but no Windows host has run the full flow. Treat the steps below as the
 intended path from the code, not as a verified procedure.
 
-1. Unzip `meshvpn-<VERSION>-windows-amd64.zip`. It contains `meshvpn.exe` and `meshctl.exe`.
+1. Unzip `meshvpn-<VERSION>-windows-amd64.zip`. It contains `meshvpn.exe`, `meshctl.exe`,
+   `install.ps1`, `uninstall.ps1` and `fetch-wintun.ps1`.
 2. Open an elevated (Administrator) PowerShell in that folder.
-3. Create a device key and enroll with the invite:
+3. Run the installer. It is safe to re-run:
 
    ```powershell
-   .\meshvpn.exe keygen
-   .\meshvpn.exe enroll invite.json
+   .\install.ps1
    ```
 
-   The default state directory is `%ProgramData%\MeshVPN`.
+   It copies the program to `%ProgramFiles%\MeshVPN`, restricts the state directory
+   `%ProgramData%\MeshVPN` to SYSTEM and Administrators, and registers the `MeshVPN` service
+   (automatic start, restart after 5 seconds on failure). Without an enrollment the service is not
+   started. Useful parameters (listed in `client/packaging/windows/README.md`): `-NoStart`, `-Start`, `-Tun`, `-Lan`,
+   `-Dns`, `-Bundle FILE`, `-Paths FILE`, `-LogLevel`, `-ExplainLog FILE`, `-InstallDir`, `-StateDir`.
 
-4. Run as a Windows service (automatic start, failure recovery). Extra `up` flags can be
-   passed to `install`:
+4. Create a device key and enroll with the invite. Use the installed binary:
 
    ```powershell
-   .\meshvpn.exe service install
-   .\meshvpn.exe service start
-   .\meshvpn.exe service stop
-   .\meshvpn.exe service uninstall
+   & "$env:ProgramFiles\MeshVPN\meshvpn.exe" keygen
+   & "$env:ProgramFiles\MeshVPN\meshvpn.exe" enroll invite.json
+   & "$env:ProgramFiles\MeshVPN\meshvpn.exe" service start
    ```
+
+   Re-running `.\install.ps1` after enrolling also starts the service.
+
+5. To stop or remove the client, run `meshvpn.exe service stop`, then `.\uninstall.ps1`. It removes
+   the service, routes and firewall filters, and deletes the program directory, but keeps the
+   enrollment in `%ProgramData%\MeshVPN`. Add `-Purge` to delete that directory too.
 
    Logs go to `%ProgramData%\MeshVPN\meshvpn.log`. The WFP kill switch is persistent. If the
-   service is removed while the kill switch is active, `service uninstall` runs `down` to clean up.
+   service is removed while the kill switch is active, `.\uninstall.ps1` runs `down` to clean up.
 
 Windows limitations stated in `docs/CLIENT.md` §11.5: geo-split is not implemented
 (`--geo-split` returns an error) and IPv6 entries are not supported. Bypass routes and DNS
@@ -288,8 +310,8 @@ The desktop GUI is a read-only status app. It cannot connect or disconnect. Use 
 - **No Android app.** `android` is only a device kind in `meshctl device add`.
 - **Not implemented yet** (per `docs/CLIENT.md`): QR enrollment, per-class path display, live
   `explain` queries.
-- **No signed packages and no installers.** The archives are not signed and there is no MSI
-  or deb/rpm package.
+- **No signed packages.** The archives are not signed and there is no MSI or deb/rpm package.
+  The Linux and Windows installers are scripts, not native packages.
 - **Server and CLI are pre-alpha.** Owner-side online flow (`sync push`) and uninstall were not
   exercised against a live authority.
 - **Wire formats are `v0-draft`.** Versions may break compatibility.
@@ -311,3 +333,6 @@ Checked on this repository at the time of writing:
 - `meshvpn keygen` and `meshvpn enroll` run locally (enroll stops at the unreachable authority).
 - `meshvpn up`, `down`, the systemd unit and the Windows service were **not** run (they need
   root or a Windows host).
+- Client packages: the flags in sections 3.4 and 5 were compared with `install.sh --help`,
+  `uninstall.sh --help` and the `param` blocks of `install.ps1` and `uninstall.ps1`. The installers
+  were not run on a host.
