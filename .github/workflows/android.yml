@@ -41,8 +41,10 @@ jobs:
         rc=${PIPESTATUS[0]}
         set -e
         if [ "$rc" -ne 0 ]; then
-          tail_text="$(tr -d '\r' <"$log" | tail -n 40)"
-          tail_text="${tail_text: -3500}"
+          tail_text="$(tail -n 30 "$log" | tr -d '\r')"
+          if [ "${#tail_text}" -gt 3500 ]; then
+            tail_text="${tail_text: -3500}"
+          fi
           tail_text="${tail_text//'%'/'%25'}"
           tail_text="${tail_text//$'\r'/'%0D'}"
           tail_text="${tail_text//$'\n'/'%0A'}"
@@ -57,10 +59,8 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/go.mod
-          cache: true
-          cache-dependency-path: |
-            go.work.sum
-            */go.sum
+          # Avoid shared cache restore tar exit 2 warnings across concurrent dev runs.
+          cache: false
 
       - name: Check Android SDK and NDK
         run: |
@@ -83,6 +83,23 @@ jobs:
             echo "::error title=Android NDK missing::No ndk or ndk-bundle directory found under $sdk"
             exit 1
           fi
+          ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            if [ -d "$sdk/ndk" ]; then
+              latest_ndk="$(ls -1 "$sdk/ndk" | sort -V | tail -n 1)"
+              if [ -n "$latest_ndk" ]; then
+                ndk="$sdk/ndk/$latest_ndk"
+              fi
+            elif [ -d "$sdk/ndk-bundle" ]; then
+              ndk="$sdk/ndk-bundle"
+            fi
+          fi
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            echo "::error title=Android NDK missing::No usable NDK directory found under $sdk"
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "Using ANDROID_NDK_HOME=$ndk"
           javac -version
 
       - name: Fetch engine sources
@@ -106,16 +123,41 @@ jobs:
           work="$RUNNER_TEMP/gomobile-client"
           out_dir="$RUNNER_TEMP/androidvpn-out"
           out_aar="$out_dir/androidvpn.aar"
-          rm -rf "$work" "$out_dir"
-          mkdir -p "$out_dir"
+          log="$(mktemp)"
+          stage="prepare workspace copy"
+          emit_err() {
+            local rc="$1" tail_text=""
+            if [ -f "$log" ]; then
+              tail_text="$(tail -n 30 "$log" | tr -d '\r')"
+            fi
+            if [ "${#tail_text}" -gt 3500 ]; then
+              tail_text="${tail_text: -3500}"
+            fi
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s (exit %d)::%s\n' "Build androidvpn AAR failed (${stage})" "$rc" "${tail_text:-(no log output)}"
+          }
+          on_exit() {
+            local rc=$?
+            if [ "$rc" -ne 0 ]; then
+              emit_err "$rc"
+            fi
+            rm -f "$log"
+          }
+          trap on_exit EXIT
+
+          rm -rf "$work" "$out_dir" >>"$log" 2>&1
+          mkdir -p "$out_dir" >>"$log" 2>&1
 
           # Copy client/ outside the workspace so adding golang.org/x/mobile
           # and rewriting relative replace paths never touches the repo's
           # go.mod, go.sum, go.work, or go.work.sum.
-          cp -a "$GITHUB_WORKSPACE/client" "$work"
-          rm -rf "$work/.git"
+          cp -a "$GITHUB_WORKSPACE/client" "$work" >>"$log" 2>&1
+          rm -rf "$work/.git" >>"$log" 2>&1
 
-          python3 - "$work/go.mod" "$GITHUB_WORKSPACE" <<'PY'
+          stage="rewrite replace directives in copied go.mod"
+          python3 - "$work/go.mod" "$GITHUB_WORKSPACE" >>"$log" 2>&1 <<'PY'
           import pathlib, sys
           go_mod = pathlib.Path(sys.argv[1])
           ws = sys.argv[2].rstrip("/")
@@ -126,67 +168,54 @@ jobs:
           go_mod.write_text(updated)
           PY
 
-          log="$(mktemp)"
-          trap 'rm -f "$log"' EXIT
-          stage="go get golang.org/x/mobile/cmd/gobind"
-          emit_err() {
-            local rc="$1" tail_text
-            tail_text="$(tr -d '\r' <"$log" | tail -n 40)"
-            tail_text="${tail_text: -3500}"
-            tail_text="${tail_text//'%'/'%25'}"
-            tail_text="${tail_text//$'\r'/'%0D'}"
-            tail_text="${tail_text//$'\n'/'%0A'}"
-            printf '::error title=%s (exit %d)::%s\n' "Build androidvpn AAR failed (${stage})" "$rc" "${tail_text:-(no log output)}"
+          run_stage() {
+            stage="$1"
+            shift
+            : >"$log"
+            set +e
+            "$@" 2>&1 | tee "$log"
+            local rc=${PIPESTATUS[0]}
+            set -e
+            if [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
           }
 
-          set +e
-          (
-            set -euo pipefail
-            cd "$work"
+          run_stage "go get golang.org/x/mobile/cmd/gobind" bash -euo pipefail -c '
+            cd "$1"
             export GOWORK=off
-            go get -tool "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
-          ) 2>&1 | tee "$log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          if [ "$rc" -ne 0 ]; then
-            emit_err "$rc"
-            exit "$rc"
-          fi
+            go get -tool "golang.org/x/mobile/cmd/gobind@$2"
+          ' -- "$work" "$GOMOBILE_VERSION"
 
-          stage="gomobile bind"
-          set +e
-          (
-            set -euo pipefail
-            cd "$work"
+          run_stage "gomobile bind" bash -euo pipefail -c '
+            cd "$1"
             export GOWORK=off
-            gomobile bind -v -target=android/arm64 -tags "$CLIENT_TAGS" -o "$out_aar" ./androidvpn
-          ) 2>&1 | tee "$log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          if [ "$rc" -ne 0 ]; then
-            emit_err "$rc"
-            exit "$rc"
-          fi
+            gomobile bind -v -target=android/arm64 -tags "$2" -o "$3" ./androidvpn
+          ' -- "$work" "$CLIENT_TAGS" "$out_aar"
 
-          stage="verify AAR"
-          set +e
-          (
-            set -euo pipefail
+          run_stage "verify AAR" bash -euo pipefail -c '
+            out_aar="$1"
             test -s "$out_aar"
             entries="$(unzip -Z1 "$out_aar")"
-            printf '%s\n' "$entries" | grep -qx 'AndroidManifest.xml'
-            printf '%s\n' "$entries" | grep -qx 'classes.jar'
-            printf '%s\n' "$entries" | grep -qx 'jni/arm64-v8a/libgojni.so'
+            printf "%s\n" "$entries" | grep -qx "AndroidManifest.xml"
+            printf "%s\n" "$entries" | grep -qx "classes.jar"
+            printf "%s\n" "$entries" | grep -qx "jni/arm64-v8a/libgojni.so"
             ls -lh "$out_aar"
             sha256sum "$out_aar"
-          ) 2>&1 | tee "$log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          if [ "$rc" -ne 0 ]; then
-            emit_err "$rc"
-            exit "$rc"
-          fi
+          ' -- "$out_aar"
 
           # Confirm the repository module files remain untouched.
-          git -C "$GITHUB_WORKSPACE" diff --quiet -- go.work go.work.sum
-          git -C "$GITHUB_WORKSPACE/client" diff --quiet -- go.mod go.sum
+          stage="verify repo module files untouched"
+          : >"$log"
+          if ! git -C "$GITHUB_WORKSPACE" diff --quiet -- go.work go.work.sum; then
+            echo "repository go.work or go.work.sum was modified:" >>"$log"
+            git -C "$GITHUB_WORKSPACE" diff --stat -- go.work go.work.sum >>"$log" 2>&1 || true
+            cat "$log"
+            exit 1
+          fi
+          if ! git -C "$GITHUB_WORKSPACE/client" diff --quiet -- go.mod go.sum; then
+            echo "client go.mod or go.sum was modified:" >>"$log"
+            git -C "$GITHUB_WORKSPACE/client" diff --stat -- go.mod go.sum >>"$log" 2>&1 || true
+            cat "$log"
+            exit 1
+          fi

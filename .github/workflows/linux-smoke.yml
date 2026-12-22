@@ -32,10 +32,8 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/go.mod
-          cache: true
-          cache-dependency-path: |
-            go.work.sum
-            */go.sum
+          # Avoid shared cache restore tar exit 2 warnings across concurrent dev runs.
+          cache: false
 
       - name: Check prerequisites
         run: |
@@ -44,8 +42,10 @@ jobs:
           trap 'rm -f "$log"' EXIT
           emit_err() {
             local title="$1" tail_text=""
-            tail_text="$(tr -d '\r' <"$log" | tail -n 25)"
-            tail_text="${tail_text: -3500}"
+            tail_text="$(tail -n 30 "$log" | tr -d '\r')"
+            if [ "${#tail_text}" -gt 3500 ]; then
+              tail_text="${tail_text: -3500}"
+            fi
             tail_text="${tail_text//'%'/'%25'}"
             tail_text="${tail_text//$'\r'/'%0D'}"
             tail_text="${tail_text//$'\n'/'%0A'}"
@@ -82,8 +82,10 @@ jobs:
           trap 'rm -f "$log"' EXIT
           emit_err() {
             local title="$1" tail_text=""
-            tail_text="$(tr -d '\r' <"$log" | tail -n 25)"
-            tail_text="${tail_text: -3500}"
+            tail_text="$(tail -n 30 "$log" | tr -d '\r')"
+            if [ "${#tail_text}" -gt 3500 ]; then
+              tail_text="${tail_text: -3500}"
+            fi
             tail_text="${tail_text//'%'/'%25'}"
             tail_text="${tail_text//$'\r'/'%0D'}"
             tail_text="${tail_text//$'\n'/'%0A'}"
@@ -100,11 +102,13 @@ jobs:
         run: |
           set -euo pipefail
           emit_err() {
-            local title="$1" path="$2" tail_lines="${3:-25}" tail_text=""
+            local title="$1" path="$2" tail_lines="${3:-30}" tail_text=""
             if [ -n "$path" ] && [ -f "$path" ]; then
-              tail_text="$(tr -d '\r' <"$path" | tail -n "$tail_lines")"
+              tail_text="$(tail -n "$tail_lines" "$path" | tr -d '\r')"
             fi
-            tail_text="${tail_text: -3500}"
+            if [ "${#tail_text}" -gt 3500 ]; then
+              tail_text="${tail_text: -3500}"
+            fi
             tail_text="${tail_text//'%'/'%25'}"
             tail_text="${tail_text//$'\r'/'%0D'}"
             tail_text="${tail_text//$'\n'/'%0A'}"
@@ -118,7 +122,7 @@ jobs:
 
           export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
           stage="init"
-          trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\n--- failed step: %s (exit %d) ---\n" "$stage" "$rc" >>"$build_log"; cat "$build_log"; emit_err "Build Linux binaries failed ($stage)" "$build_log" 25; fi' EXIT
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\n--- failed step: %s (exit %d) ---\n" "$stage" "$rc" >>"$build_log"; cat "$build_log"; emit_err "Build Linux binaries failed ($stage)" "$build_log" 30; fi' EXIT
 
           stage="build meshctl"
           echo "Building meshctl..."
@@ -136,11 +140,13 @@ jobs:
         run: |
           set -euo pipefail
           emit_err() {
-            local title="$1" path="$2" tail_lines="${3:-40}" tail_text=""
+            local title="$1" path="$2" tail_lines="${3:-30}" tail_text=""
             if [ -n "$path" ] && [ -f "$path" ]; then
-              tail_text="$(tr -d '\r' <"$path" | tail -n "$tail_lines")"
+              tail_text="$(tail -n "$tail_lines" "$path" | tr -d '\r')"
             fi
-            tail_text="${tail_text: -3500}"
+            if [ "${#tail_text}" -gt 3500 ]; then
+              tail_text="${tail_text: -3500}"
+            fi
             tail_text="${tail_text//'%'/'%25'}"
             tail_text="${tail_text//$'\r'/'%0D'}"
             tail_text="${tail_text//$'\n'/'%0A'}"
@@ -181,9 +187,20 @@ jobs:
               if [ -d /run/dbus ] && [ ! -L /run/dbus ]; then
                 mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/dbus
               fi
+              # On Ubuntu, /etc/resolv.conf symlinks into /run/systemd/resolve/;
+              # restore the namespace resolv.conf inside the private tmpfs mask.
+              if [ -L /etc/resolv.conf ] && [ ! -e /etc/resolv.conf ]; then
+                ns_resolv="/etc/netns/$1/resolv.conf"
+                target="$(readlink -m /etc/resolv.conf)"
+                if [ -f "$ns_resolv" ] && [[ "$target" == /run/systemd/resolve/* ]]; then
+                  mkdir -p "$(dirname "$target")"
+                  cp "$ns_resolv" "$target"
+                fi
+              fi
+              shift
               unset DBUS_SYSTEM_BUS_ADDRESS
               exec "$@"
-            ' -- "$@"
+            ' -- "$cli_ns" "$@"
           }
 
           stage="init"
@@ -194,19 +211,19 @@ jobs:
               tail -n 20 "$meshd_err" >>"$step_log"
             fi
             cat "$step_log"
-            emit_err "Server start or client enroll failed ($stage)" "$step_log" 40
+            emit_err "Server start or client enroll failed ($stage)" "$step_log" 30
           fi' EXIT
 
           # Capture host baseline so the test can prove host routes, nftables and DNS are untouched.
           stage="capture host baseline"
-          ip -4 rule show >"$work/host-before.rule4"
+          ip -4 rule show >"$work/host-before.rule4" 2>>"$step_log"
           if ip -6 rule show >"$work/host-before.rule6" 2>/dev/null; then
             echo 1 >"$work/host-has-v6"
           else
             : >"$work/host-before.rule6"
             echo 0 >"$work/host-has-v6"
           fi
-          sha256sum /etc/resolv.conf | awk '{print $1}' >"$work/host-before.resolv.sha"
+          sha256sum /etc/resolv.conf 2>>"$step_log" | awk '{print $1}' >"$work/host-before.resolv.sha"
           if command -v resolvectl >/dev/null && resolvectl --no-pager status >"$work/host-before.resolvectl.raw" 2>/dev/null; then
             grep -E '^(Global|Link |[[:space:]]*(Current Scopes|DNS Servers|DNS Domain|Default Route|LLMNR|MulticastDNS|DNSOverTLS):)' \
               "$work/host-before.resolvectl.raw" >"$work/host-before.resolvectl" || true
@@ -222,26 +239,26 @@ jobs:
           stage="create network namespaces"
           sudo ip netns del "$srv_ns" >/dev/null 2>&1 || true
           sudo ip netns del "$cli_ns" >/dev/null 2>&1 || true
-          sudo ip netns add "$srv_ns"
-          sudo ip netns add "$cli_ns"
-          sudo ip link add mv-srv0 type veth peer name mv-cli0
-          sudo ip link set mv-srv0 netns "$srv_ns"
-          sudo ip link set mv-cli0 netns "$cli_ns"
+          sudo ip netns add "$srv_ns" >>"$step_log" 2>&1
+          sudo ip netns add "$cli_ns" >>"$step_log" 2>&1
+          sudo ip link add mv-srv0 type veth peer name mv-cli0 >>"$step_log" 2>&1
+          sudo ip link set mv-srv0 netns "$srv_ns" >>"$step_log" 2>&1
+          sudo ip link set mv-cli0 netns "$cli_ns" >>"$step_log" 2>&1
 
-          sudo ip netns exec "$srv_ns" ip link set lo up
-          sudo ip netns exec "$srv_ns" ip addr add 198.51.100.1/32 dev lo
-          sudo ip netns exec "$srv_ns" ip addr add 192.0.2.1/30 dev mv-srv0
-          sudo ip netns exec "$srv_ns" ip link set mv-srv0 up
+          sudo ip netns exec "$srv_ns" ip link set lo up >>"$step_log" 2>&1
+          sudo ip netns exec "$srv_ns" ip addr add 198.51.100.1/32 dev lo >>"$step_log" 2>&1
+          sudo ip netns exec "$srv_ns" ip addr add 192.0.2.1/30 dev mv-srv0 >>"$step_log" 2>&1
+          sudo ip netns exec "$srv_ns" ip link set mv-srv0 up >>"$step_log" 2>&1
 
-          sudo ip netns exec "$cli_ns" ip link set lo up
-          sudo ip netns exec "$cli_ns" ip addr add 192.0.2.2/30 dev mv-cli0
-          sudo ip netns exec "$cli_ns" ip link set mv-cli0 up
-          sudo ip netns exec "$cli_ns" ip route add default via 192.0.2.1 dev mv-cli0
+          sudo ip netns exec "$cli_ns" ip link set lo up >>"$step_log" 2>&1
+          sudo ip netns exec "$cli_ns" ip addr add 192.0.2.2/30 dev mv-cli0 >>"$step_log" 2>&1
+          sudo ip netns exec "$cli_ns" ip link set mv-cli0 up >>"$step_log" 2>&1
+          sudo ip netns exec "$cli_ns" ip route add default via 192.0.2.1 dev mv-cli0 >>"$step_log" 2>&1
 
           # Give mv-cli its own resolv.conf so nothing inside the namespace reads the host's file.
-          sudo mkdir -p "/etc/netns/$cli_ns"
-          printf 'nameserver 192.0.2.53\n' | sudo tee "/etc/netns/$cli_ns/resolv.conf" >/dev/null
-          run_cli sha256sum /etc/resolv.conf | awk '{print $1}' >"$work/cli-before.resolv.sha"
+          sudo mkdir -p "/etc/netns/$cli_ns" >>"$step_log" 2>&1
+          printf 'nameserver 192.0.2.53\n' | sudo tee "/etc/netns/$cli_ns/resolv.conf" >/dev/null 2>>"$step_log"
+          run_cli sha256sum /etc/resolv.conf 2>>"$step_log" | awk '{print $1}' >"$work/cli-before.resolv.sha"
 
           stage="allocate free ports"
           ports="$(sudo ip netns exec "$srv_ns" python3 -c '
@@ -256,7 +273,7 @@ jobs:
                 free(socket.SOCK_STREAM, "127.0.0.1"),
                 free(socket.SOCK_DGRAM, "198.51.100.1"),
                 free(socket.SOCK_DGRAM, "198.51.100.1"))
-          ')"
+          ' 2>>"$step_log")"
           read -r auth_port sink_port hy2_port ov_port <<<"$ports"
           auth_url="https://198.51.100.1:$auth_port"
           echo "$sink_port" >"$work/sink.port"
@@ -425,11 +442,13 @@ jobs:
         run: |
           set -euo pipefail
           emit_err() {
-            local title="$1" path="$2" tail_lines="${3:-40}" tail_text=""
+            local title="$1" path="$2" tail_lines="${3:-30}" tail_text=""
             if [ -n "$path" ] && [ -f "$path" ]; then
-              tail_text="$(tr -d '\r' <"$path" | tail -n "$tail_lines")"
+              tail_text="$(tail -n "$tail_lines" "$path" | tr -d '\r')"
             fi
-            tail_text="${tail_text: -3500}"
+            if [ "${#tail_text}" -gt 3500 ]; then
+              tail_text="${tail_text: -3500}"
+            fi
             tail_text="${tail_text//'%'/'%25'}"
             tail_text="${tail_text//$'\r'/'%0D'}"
             tail_text="${tail_text//$'\n'/'%0A'}"
@@ -460,9 +479,18 @@ jobs:
               if [ -d /run/dbus ] && [ ! -L /run/dbus ]; then
                 mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/dbus
               fi
+              if [ -L /etc/resolv.conf ] && [ ! -e /etc/resolv.conf ]; then
+                ns_resolv="/etc/netns/$1/resolv.conf"
+                target="$(readlink -m /etc/resolv.conf)"
+                if [ -f "$ns_resolv" ] && [[ "$target" == /run/systemd/resolve/* ]]; then
+                  mkdir -p "$(dirname "$target")"
+                  cp "$ns_resolv" "$target"
+                fi
+              fi
+              shift
               unset DBUS_SYSTEM_BUS_ADDRESS
               exec "$@"
-            ' -- "$@"
+            ' -- "$cli_ns" "$@"
           }
 
           start_meshvpn() {
@@ -478,11 +506,20 @@ jobs:
               if [ -d /run/dbus ] && [ ! -L /run/dbus ]; then
                 mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/dbus
               fi
+              if [ -L /etc/resolv.conf ] && [ ! -e /etc/resolv.conf ]; then
+                ns_resolv="/etc/netns/$1/resolv.conf"
+                target="$(readlink -m /etc/resolv.conf)"
+                if [ -f "$ns_resolv" ] && [[ "$target" == /run/systemd/resolve/* ]]; then
+                  mkdir -p "$(dirname "$target")"
+                  cp "$ns_resolv" "$target"
+                fi
+              fi
+              pid_file="$2"
+              shift 2
               unset DBUS_SYSTEM_BUS_ADDRESS
-              echo $$ > "$1"
-              shift
+              echo $$ > "$pid_file"
               exec "$@"
-            ' -- "$pid_file" "$meshvpn" up \
+            ' -- "$cli_ns" "$pid_file" "$meshvpn" up \
               --state-dir "$client_state" \
               --telemetry-dir "$client_state/telemetry" \
               --dns 127.0.0.1:53 \
@@ -673,7 +710,7 @@ jobs:
               fi
             done
             cat "$step_log"
-            emit_err "Linux client smoke test failed ($stage)" "$step_log" 40
+            emit_err "Linux client smoke test failed ($stage)" "$step_log" 30
           fi' EXIT
 
           # Phase 1: Start meshvpn with real TUN and kill switch, verify active state and tunnel traffic.
@@ -778,7 +815,7 @@ jobs:
           done
           if [ -s "$work/cli.ns" ]; then
             cli_ns="$(cat "$work/cli.ns")"
-            if [ -x "$meshvpn" ] && ip netns list | grep -Eq "^${cli_ns}([[:space:]]|$)"; then
+            if [ -x "$meshvpn" ] && sudo ip netns list | grep -Eq "^${cli_ns}([[:space:]]|$)"; then
               sudo ip netns exec "$cli_ns" unshare -m bash -c '
                 mount --make-rprivate /
                 if [ -d /run/systemd/resolve ] && [ ! -L /run/systemd/resolve ]; then
