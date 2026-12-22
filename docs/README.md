@@ -12,6 +12,7 @@ Index of public architecture documents and protocol specifications.
 | [CLIENT.md](CLIENT.md) | Native client architecture, embedded `meshbox` engine, readiness model, multi-hop paths, kill switch |
 | [ENGINE.md](ENGINE.md) | Data-plane engine (`meshbox`), build profiles, protocol matrix, Xray conformance bridge |
 | [DIST.md](DIST.md) | Packaging per-platform release archives and `SHA256SUMS` via `make dist` |
+| [PILOT.md](PILOT.md) | Short tester checklist for the Linux client and server pilot |
 
 ## Architecture Decision Records
 
