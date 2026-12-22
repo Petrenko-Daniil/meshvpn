@@ -28,6 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      # Every go command in this job runs without the repository go.work, so no
+      # step can rewrite go.work or go.work.sum (checked at the end of the build).
+      GOWORK: "off"
       # Run a command while streaming output and emitting a ::error annotation
       # containing the tail of the captured log on failure.
       RUN_LOGGED: |

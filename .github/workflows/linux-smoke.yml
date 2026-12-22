@@ -233,9 +233,13 @@ jobs:
           fi
 
           # Create two isolated network namespaces connected by a veth pair.
-          # The server endpoint lives on mv-srv loopback (198.51.100.1/32) so mv-cli
-          # must reach it via its default route (192.0.2.1) with fwmark bypass rather
-          # than a connected subnet or lo.
+          # The server's public-facing endpoint (hy2) lives on mv-srv loopback
+          # (198.51.100.1/32) so mv-cli must reach it via its default route (192.0.2.1)
+          # with fwmark bypass rather than a connected subnet or lo.
+          # The authority control-plane listener binds the entry node's overlay
+          # address (100.64.0.1/32, also on mv-srv loopback): meshd rejects an
+          # entry-node authority bound to any other non-loopback address (ADR-0031 §2.5).
+          # mv-cli reaches it through the same default route.
           stage="create network namespaces"
           sudo ip netns del "$srv_ns" >/dev/null 2>&1 || true
           sudo ip netns del "$cli_ns" >/dev/null 2>&1 || true
@@ -247,6 +251,7 @@ jobs:
 
           sudo ip netns exec "$srv_ns" ip link set lo up >>"$step_log" 2>&1
           sudo ip netns exec "$srv_ns" ip addr add 198.51.100.1/32 dev lo >>"$step_log" 2>&1
+          sudo ip netns exec "$srv_ns" ip addr add 100.64.0.1/32 dev lo >>"$step_log" 2>&1
           sudo ip netns exec "$srv_ns" ip addr add 192.0.2.1/30 dev mv-srv0 >>"$step_log" 2>&1
           sudo ip netns exec "$srv_ns" ip link set mv-srv0 up >>"$step_log" 2>&1
 
@@ -269,13 +274,13 @@ jobs:
               p = s.getsockname()[1]
               s.close()
               return p
-          print(free(socket.SOCK_STREAM, "198.51.100.1"),
+          print(free(socket.SOCK_STREAM, "100.64.0.1"),
                 free(socket.SOCK_STREAM, "127.0.0.1"),
                 free(socket.SOCK_DGRAM, "198.51.100.1"),
                 free(socket.SOCK_DGRAM, "198.51.100.1"))
           ' 2>>"$step_log")"
           read -r auth_port sink_port hy2_port ov_port <<<"$ports"
-          auth_url="https://198.51.100.1:$auth_port"
+          auth_url="https://100.64.0.1:$auth_port"
           echo "$sink_port" >"$work/sink.port"
           echo "$hy2_port" >"$work/hy2.port"
           echo "auth_port=$auth_port sink_port=$sink_port hy2_port=$hy2_port ov_port=$ov_port" >>"$step_log"
@@ -345,7 +350,7 @@ jobs:
             --arg network_id "$network_id" \
             --arg key_dir "$srv_keys" \
             --arg data_dir "$srv_data" \
-            --arg auth_listen "198.51.100.1:$auth_port" \
+            --arg auth_listen "100.64.0.1:$auth_port" \
             --arg auth_url "$auth_url" \
             --arg secrets_file "$secrets_path" \
             --arg node_id "$node_id" \
