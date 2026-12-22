@@ -239,6 +239,8 @@ jobs:
             $secretsPath = Join-Path $srvDir "authority-secrets.json"
             & $meshctl --state-dir $adminDir --offline authority secrets export --out $secretsPath *>> $stepLog
             if ($LASTEXITCODE -ne 0) { throw "meshctl authority secrets export failed" }
+            & icacls $secretsPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "icacls on authority-secrets.json failed" }
 
             $invitePath = Join-Path $work "invite.json"
             & $meshctl --state-dir $adminDir --offline device invite --device $devInfo.device_id --out $invitePath *>> $stepLog
