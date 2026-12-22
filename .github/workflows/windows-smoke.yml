@@ -297,7 +297,8 @@ jobs:
                     sign_key = $srvInfo.sign_key
                   }
                 )
-                poll_interval = "1s"
+                # Stay below spec §6.2 GetBundle limit (30 req/min, burst 5).
+                poll_interval = "3s"
                 poll_jitter   = "0s"
                 log_level     = "debug"
                 probe_sink    = [ordered]@{
@@ -310,52 +311,20 @@ jobs:
             }
             $cfgPath = Join-Path $srvDir "config.json"
             $cfg | ConvertTo-Json -Depth 8 | Set-Content -Path $cfgPath -Encoding utf8
-
-            $stage = "start meshd"
-            $proc = Start-Process -FilePath $meshd -ArgumentList @("run", "--config", $cfgPath) `
-              -RedirectStandardOutput $meshdLog -RedirectStandardError $meshdErr -NoNewWindow -PassThru
-            $proc.Id | Set-Content -Path (Join-Path $srvDir "meshd.pid") -Encoding ascii
+            [ordered]@{
+              auth_port = $authPort
+              hy2_port  = $hy2Port
+              sink_port = $sinkPort
+            } | ConvertTo-Json | Set-Content -Path (Join-Path $work "ports.json") -Encoding utf8
             $sinkPort | Set-Content -Path (Join-Path $work "sink.port") -Encoding ascii
-
-            $stage = "wait for meshd authority"
-            $deadline = (Get-Date).AddSeconds(30)
-            $ready = $false
-            while ((Get-Date) -lt $deadline) {
-              if ($proc.HasExited) {
-                throw "meshd exited early with code $($proc.ExitCode)"
-              }
-              if ((Test-Path $meshdErr) -and (Select-String -Path $meshdErr -Pattern "authority started" -Quiet)) {
-                $ready = $true
-                break
-              }
-              Start-Sleep -Milliseconds 300
-            }
-            if (-not $ready) { throw "timed out waiting for meshd authority to start" }
-
-            $stage = "meshctl sync push"
-            & $meshctl --state-dir $adminDir sync push *>> $stepLog
-            if ($LASTEXITCODE -ne 0) { throw "meshctl sync push failed" }
-
-            # Wait briefly for the node role to pull its NodeBundle and start the hysteria2 inbound.
-            $stage = "wait for meshd node"
-            Start-Sleep -Seconds 3
-            if ($proc.HasExited) { throw "meshd exited after sync push with code $($proc.ExitCode)" }
-
-            $stage = "meshvpn enroll"
-            & $meshvpn enroll $invitePath --state-dir $clientState --timeout 20s --json *>> $stepLog
-            if ($LASTEXITCODE -ne 0) { throw "meshvpn enroll failed" }
           } catch {
             "--- failed step: $stage ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
             $_ | Out-File -FilePath $stepLog -Append -Encoding utf8
-            if (Test-Path $meshdErr) {
-              "--- meshd.err.log ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
-              Get-Content -Path $meshdErr -Tail 20 | Out-File -FilePath $stepLog -Append -Encoding utf8
-            }
             Emit-ErrorLog -Title "Server start or client enroll failed ($stage)" -Path $stepLog -TailLines 40
             throw
           }
 
-      - name: Run client service, verify TUN/tunnel, stop, uninstall, and verify cleanup
+      - name: Run server, enroll, client service, verify TUN/tunnel, stop, uninstall, and verify cleanup
         run: |
           $ErrorActionPreference = "Stop"
           function Emit-ErrorLog {
@@ -382,20 +351,33 @@ jobs:
           }
 
           $work = Join-Path $env:RUNNER_TEMP "meshvpn-smoke"
-          $meshvpn = Join-Path $work "bin\meshvpn.exe"
+          $bin = Join-Path $work "bin"
+          $meshctl = Join-Path $bin "meshctl.exe"
+          $meshd = Join-Path $bin "meshd.exe"
+          $meshvpn = Join-Path $bin "meshvpn.exe"
+          $srvDir = Join-Path $work "server"
+          $adminDir = Join-Path $work "admin"
+          $invitePath = Join-Path $work "invite.json"
+          $cfgPath = Join-Path $srvDir "config.json"
           $clientState = Join-Path $env:ProgramData "MeshVPN"
           $svcLog = Join-Path $clientState "meshvpn.log"
           $stepLog = Join-Path $work "service-smoke.log"
           $diagNet = Join-Path $work "diag-net.log"
           $diagWfp = Join-Path $work "diag-wfp.log"
+          $diagMeshd = Join-Path $work "diag-meshd.log"
           $wfpUp = Join-Path $work "wfp-up.xml"
-          $meshdErr = Join-Path $work "server\meshd.err.log"
-          $sinkPort = (Get-Content -Path (Join-Path $work "sink.port") -Raw).Trim()
+          $meshdLog = Join-Path $srvDir "meshd.log"
+          $meshdErr = Join-Path $srvDir "meshd.err.log"
+          $ports = Get-Content -Path (Join-Path $work "ports.json") -Raw | ConvertFrom-Json
+          $authPort = [int]$ports.auth_port
+          $hy2Port = [int]$ports.hy2_port
+          $sinkPort = [int]$ports.sink_port
 
           # Exempt Runner.Worker from the WFP kill switch via the existing --monitor-app
           # flag so the runner control channel is never hard-blocked during this test.
-          # Keep the live-tunnel window strictly bounded inside try/finally so routes,
-          # DNS and WFP filters are always removed before this step returns to GitHub.
+          # Run meshd inside this same step so the GitHub Actions runner cannot reap it
+          # between steps. Keep the live-tunnel window strictly bounded inside try/finally
+          # so routes, DNS, WFP filters and meshd are always removed before returning.
           $installArgs = @("service", "install", "--state-dir", $clientState, "--dns", "127.0.0.1:53", "--lan", "off", "--log-level", "debug")
           $worker = Get-Process -Name "Runner.Worker" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($worker -and $worker.Path -and (Test-Path $worker.Path)) {
@@ -406,7 +388,52 @@ jobs:
           $failedStage = $null
           $testErr = $null
           $installed = $false
+          $srvProc = $null
           try {
+            $stage = "start meshd"
+            $srvProc = Start-Process -FilePath $meshd -ArgumentList @("run", "--config", $cfgPath) `
+              -RedirectStandardOutput $meshdLog -RedirectStandardError $meshdErr -NoNewWindow -PassThru
+            $srvProc.Id | Set-Content -Path (Join-Path $srvDir "meshd.pid") -Encoding ascii
+
+            $stage = "wait for meshd authority"
+            $deadline = (Get-Date).AddSeconds(30)
+            $ready = $false
+            while ((Get-Date) -lt $deadline) {
+              if ($srvProc.HasExited) {
+                throw "meshd exited early with code $($srvProc.ExitCode)"
+              }
+              if ((Test-Path $meshdErr) -and (Select-String -Path $meshdErr -Pattern "authority started" -Quiet)) {
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 300
+            }
+            if (-not $ready) { throw "timed out waiting for meshd authority to start" }
+
+            $stage = "meshctl sync push"
+            & $meshctl --state-dir $adminDir sync push *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshctl sync push failed" }
+
+            # Wait for the node role to pull its NodeBundle and start the hysteria2 inbound.
+            $stage = "wait for meshd node"
+            $nodeDeadline = (Get-Date).AddSeconds(20)
+            $nodeReady = $false
+            while ((Get-Date) -lt $nodeDeadline) {
+              if ($srvProc.HasExited) {
+                throw "meshd exited after sync push with code $($srvProc.ExitCode)"
+              }
+              if ((Test-Path $meshdErr) -and (Select-String -Path $meshdErr -Pattern "udp server started" -Quiet)) {
+                $nodeReady = $true
+                break
+              }
+              Start-Sleep -Milliseconds 300
+            }
+            if (-not $nodeReady) { throw "timed out waiting for meshd hysteria2 inbound to start" }
+
+            $stage = "meshvpn enroll"
+            & $meshvpn enroll $invitePath --state-dir $clientState --timeout 20s --json *>> $stepLog
+            if ($LASTEXITCODE -ne 0) { throw "meshvpn enroll failed" }
+
             $stage = "meshvpn service install"
             & $meshvpn @installArgs *>> $stepLog
             if ($LASTEXITCODE -ne 0) { throw "meshvpn service install failed (exit $LASTEXITCODE)" }
@@ -469,16 +496,49 @@ jobs:
               $netLines += (Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Sort-Object DestinationPrefix | Format-Table -AutoSize DestinationPrefix, NextHop, InterfaceAlias, InterfaceIndex, RouteMetric | Out-String -Width 160).Trim()
               $netLines += "=== ipv4 dns ==="
               $netLines += (Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses } | Format-Table -AutoSize InterfaceAlias, InterfaceIndex, ServerAddresses | Out-String -Width 160).Trim()
-              $netLines += "=== sink/meshd listeners ==="
+              $netLines += "=== sink/meshd status and listeners ==="
               $srvPidFile = Join-Path $work "server\meshd.pid"
               $srvPid = if (Test-Path $srvPidFile) { (Get-Content $srvPidFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
-              $netLines += (Get-NetTCPConnection -State Listen -LocalPort ([int]$sinkPort) -ErrorAction SilentlyContinue | Format-Table -AutoSize LocalAddress, LocalPort, OwningProcess | Out-String -Width 160).Trim()
-              if ($srvPid) {
-                $netLines += (Get-NetUDPEndpoint -OwningProcess ([int]$srvPid) -ErrorAction SilentlyContinue | Format-Table -AutoSize LocalAddress, LocalPort, OwningProcess | Out-String -Width 160).Trim()
+              if ($srvProc) {
+                $srvProc.Refresh()
+                $netLines += "meshd pid=$($srvProc.Id) hasExited=$($srvProc.HasExited) exitCode=$(if ($srvProc.HasExited) { $srvProc.ExitCode } else { 'n/a' })"
+              } elseif ($srvPid) {
+                $p = Get-Process -Id ([int]$srvPid) -ErrorAction SilentlyContinue
+                $netLines += "meshd pid=$srvPid running=$([bool]$p)"
+              } else {
+                $netLines += "meshd pid unknown"
               }
+              try {
+                $lbResp = Invoke-WebRequest -Uri "http://127.0.0.1:$sinkPort/ping" -UseBasicParsing -TimeoutSec 3
+                $netLines += "direct loopback sink: HTTP $($lbResp.StatusCode) body=$($lbResp.Content.Trim())"
+              } catch {
+                $netLines += "direct loopback sink error: $($_.Exception.Message)"
+              }
+              try {
+                $netLines += (Get-NetTCPConnection -State Listen -LocalPort $sinkPort,$authPort -ErrorAction Stop | Format-Table -AutoSize LocalAddress, LocalPort, OwningProcess | Out-String -Width 160).Trim()
+              } catch {
+                $netLines += "Get-NetTCPConnection err: $($_.Exception.Message)"
+              }
+              if ($srvPid) {
+                try {
+                  $netLines += (Get-NetUDPEndpoint -OwningProcess ([int]$srvPid) -ErrorAction Stop | Format-Table -AutoSize LocalAddress, LocalPort, OwningProcess | Out-String -Width 160).Trim()
+                } catch {
+                  $netLines += "Get-NetUDPEndpoint err: $($_.Exception.Message)"
+                }
+              }
+              $netPat = ":$sinkPort\b|:$hy2Port\b|:$authPort\b"
+              if ($srvPid) { $netPat += "|\b$srvPid\s*$" }
+              $netLines += (netstat -ano | Select-String -Pattern $netPat | ForEach-Object { $_.Line })
               $netLines -join "`n" | Set-Content -Path $diagNet -Encoding utf8
             } catch {
               "diag-net failed: $_" | Set-Content -Path $diagNet -Encoding utf8
+            }
+            if (Test-Path $meshdErr) {
+              $mLines = Select-String -Path $meshdErr -Pattern 'authority started|udp server started|rate_limited|node sync|"level":"WARN"|"level":"ERROR"|panic:|fatal' |
+                Select-Object -Last 40 | ForEach-Object { $_.Line }
+              if ($mLines) {
+                $mLines -join "`n" | Set-Content -Path $diagMeshd -Encoding utf8
+              }
             }
             try {
               if (-not (Test-Path $wfpUp)) {
@@ -534,6 +594,9 @@ jobs:
               }
             }
             & $meshvpn down *>> $stepLog
+            if ($srvProc -and -not $srvProc.HasExited) {
+              Stop-Process -Id $srvProc.Id -Force -ErrorAction SilentlyContinue
+            }
           }
 
           if ($testErr) {
@@ -548,6 +611,9 @@ jobs:
             }
             if (Test-Path $svcLog) {
               Emit-ErrorLog -Title "Smoke diagnostics: meshvpn.log" -Path $svcLog -TailLines 40
+            }
+            if (Test-Path $diagMeshd) {
+              Emit-ErrorLog -Title "Smoke diagnostics: meshd key events" -Path $diagMeshd -TailLines 40
             }
             if (Test-Path $meshdErr) {
               Emit-ErrorLog -Title "Smoke diagnostics: meshd.err.log" -Path $meshdErr -TailLines 40
