@@ -16,3 +16,7 @@
 [submodule "server"]
 	path = server
 	url = https://github.com/Petrenko-Daniil/meshvpn-server.git
+[submodule "api"]
+	path = api
+	url = https://github.com/Petrenko-Daniil/meshvpn-api.git
+	branch = dev

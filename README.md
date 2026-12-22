@@ -27,6 +27,7 @@ spec  ◀──  core  ◀──┐
 - `client/` ([`meshvpn-client`](https://github.com/Petrenko-Daniil/meshvpn-client)) — Native `meshvpn` client for Linux and Windows: agent loop, `ClientView` projection, `core/path` integration, TUN/DNS, and OS kill switch. Imports `core/`, `engine/`, and `spec/`.
 - `server/` ([`meshvpn-server`](https://github.com/Petrenko-Daniil/meshvpn-server)) — Server daemon `meshd`: node and authority roles; assembles `core/` and `engine/`.
 - `lab/` ([`meshvpn-lab`](https://github.com/Petrenko-Daniil/meshvpn-lab)) — End-to-end test harnesses, `netns` + `nftables` censorship emulation, and throughput/probe meters.
+- `api/` ([`meshvpn-api`](https://github.com/Petrenko-Daniil/meshvpn-api)) — General-purpose MeshVPN control API built on Laravel for Go (v0.4.0), under `/api/v1`; the admin UI is one of its clients.
 
 ## Build and Test
 
