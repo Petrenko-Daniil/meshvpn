@@ -11,6 +11,7 @@ Index of public architecture documents and protocol specifications.
 | [ROUTING.md](ROUTING.md) | Metrics, network telemetry, path selection, routing plans, failover |
 | [CLIENT.md](CLIENT.md) | Native client architecture, embedded `meshbox` engine, readiness model, multi-hop paths, kill switch |
 | [ENGINE.md](ENGINE.md) | Data-plane engine (`meshbox`), build profiles, protocol matrix, Xray conformance bridge |
+| [DIST.md](DIST.md) | Packaging per-platform release archives and `SHA256SUMS` via `make dist` |
 
 ## Architecture Decision Records
 

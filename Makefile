@@ -4,6 +4,7 @@ SHELL     := bash
 MODULES   := spec core engine client server lab
 TOOLS_DIR := $(CURDIR)/.tools
 BIN_DIR   := $(CURDIR)/bin
+DIST_DIR  := $(CURDIR)/dist
 GO        ?= go
 
 GITLEAKS_VERSION      ?= v8.30.1
@@ -28,7 +29,7 @@ export PATH := $(TOOLS_DIR):$(PATH)
 
 
 .PHONY: vectors-check hooks-test engine-src
-.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build build-windows-check check-windows clean \
+.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build dist build-windows-check check-windows clean \
         test-compat test-api $(addprefix test-,$(MODULES))
 
 help: ## Show targets
@@ -147,6 +148,9 @@ build: engine-src ## Build binaries for linux/amd64 and windows/amd64 into ./bin
 	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/meshctl
 	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/...
 
+dist: build ## Package ./bin into reproducible archives and SHA256SUMS under ./dist
+	@python3 tools/dist.py --version '$(VERSION)' --bin-dir '$(BIN_DIR)' --dist-dir '$(DIST_DIR)'
+
 check-windows: engine-src ## Vet and compile tests for Windows (GOOS=windows GOARCH=amd64)
 	@for m in core server client; do \
 	  echo "check-windows $$m"; \
@@ -158,4 +162,4 @@ check-windows: engine-src ## Vet and compile tests for Windows (GOOS=windows GOA
 build-windows-check: check-windows
 
 clean: ## Remove build output
-	rm -rf $(BIN_DIR)
+	rm -rf $(BIN_DIR) $(DIST_DIR)
