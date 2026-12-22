@@ -87,7 +87,7 @@ lint: engine-src ## golangci-lint (skipped if not installed)
 
 test: $(addprefix test-,$(MODULES)) ## Run all tests
 
-$(addprefix test-,$(filter-out client engine server,$(MODULES))): test-%:
+$(addprefix test-,$(filter-out client engine server lab,$(MODULES))): test-%:
 	@echo "test $*"; cd $* && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) ./...
 
 # Admin API (api/, separate submodule; not in MODULES: make check does not cover it yet).
@@ -96,6 +96,10 @@ test-api: ## Run admin API tests (api/ submodule)
 
 test-server: engine-src
 	@echo "test server"; cd server && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(SERVER_TAGS)' ./...
+
+# Lab tests include tagged e2e tests (extsub, awg) and compat tests.
+test-lab: engine-src
+	@echo "test lab"; cd lab && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' ./...
 
 # Vision inside sing-vmess trips Go's -race checkptr on unsafe slice->bytes.Reader
 # conversion, so TestVision* runs separately with checkptr disabled (like TestXray*).
