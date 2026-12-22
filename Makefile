@@ -98,14 +98,17 @@ test-server: engine-src
 	@echo "test server"; cd server && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(SERVER_TAGS)' ./...
 
 # Lab tests include tagged e2e tests (extsub, awg) and compat tests.
+# Vision inside sing-vmess trips Go's -race checkptr on unsafe slice->bytes.Reader
+# conversion, so checkptr is disabled here (like engine TestVision*/TestXray* and
+# client TestXray*).
 test-lab: engine-src
-	@echo "test lab"; cd lab && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' ./...
+	@echo "test lab"; cd lab && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' -gcflags=all=-d=checkptr=0 ./...
 
 # Vision inside sing-vmess trips Go's -race checkptr on unsafe slice->bytes.Reader
-# conversion, so TestVision* runs separately with checkptr disabled (like TestXray*).
+# conversion, so TestVision* and TestXray* run separately with checkptr disabled.
 test-engine: engine-src
-	@echo "test engine"; cd engine && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(ENGINE_TAGS)' -skip '^TestVision' ./...
-	@echo "test engine: Vision"; cd engine && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(ENGINE_TAGS)' -gcflags=all=-d=checkptr=0 -run '^TestVision' ./meshbox/
+	@echo "test engine"; cd engine && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(ENGINE_TAGS)' -skip '^(TestVision|TestXray)' ./...
+	@echo "test engine: Vision/Xray"; cd engine && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(ENGINE_TAGS)' -gcflags=all=-d=checkptr=0 -run '^(TestVision|TestXray)' ./meshbox/
 
 # Client tests run with the engine tags. The Xray conformance tests
 # (client/engine/xray*_test.go) run separately against a pinned local Xray
