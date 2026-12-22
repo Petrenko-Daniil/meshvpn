@@ -1,0 +1,192 @@
+name: android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/android.yml
+      - client
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Must match CLIENT_TAGS in Makefile.
+  CLIENT_TAGS: "with_utls,with_quic,with_xhttp,with_wireguard,with_awg,with_gvisor"
+  # Pinned golang.org/x/mobile pseudo-version (2026-12-10); both gomobile and
+  # gobind are installed at this exact version instead of running `gomobile init`,
+  # which invokes `go install .../gobind@latest`.
+  GOMOBILE_VERSION: "v0.0.0-20261210021432-8278c22f72ca"
+
+jobs:
+  aar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Run a command while streaming output and emitting a ::error annotation
+      # containing the tail of the captured log on failure.
+      RUN_LOGGED: |
+        set -euo pipefail
+        title="$1"
+        shift
+        log="$(mktemp)"
+        trap 'rm -f "$log"' EXIT
+        set +e
+        "$@" 2>&1 | tee "$log"
+        rc=${PIPESTATUS[0]}
+        set -e
+        if [ "$rc" -ne 0 ]; then
+          tail_text="$(tr -d '\r' <"$log" | tail -n 40)"
+          tail_text="${tail_text: -3500}"
+          tail_text="${tail_text//'%'/'%25'}"
+          tail_text="${tail_text//$'\r'/'%0D'}"
+          tail_text="${tail_text//$'\n'/'%0A'}"
+          printf '::error title=%s (exit %d)::%s\n' "$title" "$rc" "${tail_text:-(no log output)}"
+        fi
+        exit "$rc"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+
+      - name: Check Android SDK and NDK
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk" ] || [ ! -d "$sdk" ]; then
+            echo "::error title=Android SDK missing::ANDROID_HOME/ANDROID_SDK_ROOT is not set to an existing directory"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$sdk"
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<unset>}"
+          echo "ANDROID_NDK_LATEST_HOME=${ANDROID_NDK_LATEST_HOME:-<unset>}"
+          if [ -d "$sdk/ndk" ]; then
+            echo "Installed NDKs:"
+            ls -1 "$sdk/ndk"
+          elif [ -d "$sdk/ndk-bundle" ]; then
+            echo "Installed legacy ndk-bundle"
+          else
+            echo "::error title=Android NDK missing::No ndk or ndk-bundle directory found under $sdk"
+            exit 1
+          fi
+          javac -version
+
+      - name: Fetch engine sources
+        run: bash -c "$RUN_LOGGED" _ "Fetch engine sources failed" bash engine/third_party/fetch.sh
+
+      - name: Install pinned gomobile and gobind
+        run: |
+          set -euo pipefail
+          tools_bin="$RUNNER_TEMP/gomobile-bin"
+          mkdir -p "$tools_bin"
+          echo "$tools_bin" >> "$GITHUB_PATH"
+          bash -c "$RUN_LOGGED" _ "Install gomobile failed" \
+            env GOBIN="$tools_bin" go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}"
+          bash -c "$RUN_LOGGED" _ "Install gobind failed" \
+            env GOBIN="$tools_bin" go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+          "$tools_bin/gomobile" version
+
+      - name: Build androidvpn AAR (android/arm64)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/gomobile-client"
+          out_dir="$RUNNER_TEMP/androidvpn-out"
+          out_aar="$out_dir/androidvpn.aar"
+          rm -rf "$work" "$out_dir"
+          mkdir -p "$out_dir"
+
+          # Copy client/ outside the workspace so adding golang.org/x/mobile
+          # and rewriting relative replace paths never touches the repo's
+          # go.mod, go.sum, go.work, or go.work.sum.
+          cp -a "$GITHUB_WORKSPACE/client" "$work"
+          rm -rf "$work/.git"
+
+          python3 - "$work/go.mod" "$GITHUB_WORKSPACE" <<'PY'
+          import pathlib, sys
+          go_mod = pathlib.Path(sys.argv[1])
+          ws = sys.argv[2].rstrip("/")
+          text = go_mod.read_text()
+          updated = text.replace("=> ../", f"=> {ws}/")
+          if updated == text:
+              raise SystemExit("expected relative replace directives in client/go.mod")
+          go_mod.write_text(updated)
+          PY
+
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          stage="go get golang.org/x/mobile/cmd/gobind"
+          emit_err() {
+            local rc="$1" tail_text
+            tail_text="$(tr -d '\r' <"$log" | tail -n 40)"
+            tail_text="${tail_text: -3500}"
+            tail_text="${tail_text//'%'/'%25'}"
+            tail_text="${tail_text//$'\r'/'%0D'}"
+            tail_text="${tail_text//$'\n'/'%0A'}"
+            printf '::error title=%s (exit %d)::%s\n' "Build androidvpn AAR failed (${stage})" "$rc" "${tail_text:-(no log output)}"
+          }
+
+          set +e
+          (
+            set -euo pipefail
+            cd "$work"
+            export GOWORK=off
+            go get -tool "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+          ) 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            emit_err "$rc"
+            exit "$rc"
+          fi
+
+          stage="gomobile bind"
+          set +e
+          (
+            set -euo pipefail
+            cd "$work"
+            export GOWORK=off
+            gomobile bind -v -target=android/arm64 -tags "$CLIENT_TAGS" -o "$out_aar" ./androidvpn
+          ) 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            emit_err "$rc"
+            exit "$rc"
+          fi
+
+          stage="verify AAR"
+          set +e
+          (
+            set -euo pipefail
+            test -s "$out_aar"
+            entries="$(unzip -Z1 "$out_aar")"
+            printf '%s\n' "$entries" | grep -qx 'AndroidManifest.xml'
+            printf '%s\n' "$entries" | grep -qx 'classes.jar'
+            printf '%s\n' "$entries" | grep -qx 'jni/arm64-v8a/libgojni.so'
+            ls -lh "$out_aar"
+            sha256sum "$out_aar"
+          ) 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            emit_err "$rc"
+            exit "$rc"
+          fi
+
+          # Confirm the repository module files remain untouched.
+          git -C "$GITHUB_WORKSPACE" diff --quiet -- go.work go.work.sum
+          git -C "$GITHUB_WORKSPACE/client" diff --quiet -- go.mod go.sum
