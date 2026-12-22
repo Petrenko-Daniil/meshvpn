@@ -29,7 +29,7 @@ export PATH := $(TOOLS_DIR):$(PATH)
 
 
 .PHONY: vectors-check hooks-test engine-src
-.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build dist build-windows-check check-windows clean \
+.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build dist build-windows-check check-windows check-android clean \
         test-compat test-api $(addprefix test-,$(MODULES))
 
 help: ## Show targets
@@ -162,6 +162,11 @@ check-windows: engine-src ## Vet and compile tests for Windows (GOOS=windows GOA
 	done
 
 build-windows-check: check-windows
+
+check-android: engine-src ## Vet and compile tests for Android (GOOS=android GOARCH=arm64)
+	@echo "check-android client"; \
+	(cd client && GOOS=android GOARCH=arm64 CGO_ENABLED=0 $(GO) vet -tags '$(CLIENT_TAGS)' ./... && \
+	 GOOS=android GOARCH=arm64 CGO_ENABLED=0 $(GO) test -exec /bin/true -tags '$(CLIENT_TAGS)' ./...)
 
 clean: ## Remove build output
 	rm -rf $(BIN_DIR) $(DIST_DIR)
