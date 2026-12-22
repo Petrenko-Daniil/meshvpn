@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Run `go test` for one module of the current worktree for coding agents.
+#
+# Usage: tools/agent-test <module-dir> [go test args/packages...]
+#   e.g. tools/agent-test server ./authority/...
+#        tools/agent-test server --all      (whole module; needed for ./...)
+#
+# Runs are serialized on the same lock as `make test` (LOCKED in the Makefile,
+# flock on $TEST_LOCK, default /tmp/meshvpn-test.lock) so parallel agents do
+# not saturate the CPU. Runs at the lowest CPU and IO priority and with a
+# reduced parallelism so the owner's desktop stays responsive.
+# No -race here: the race detector runs only in the final `make check`.
+set -euo pipefail
+
+usage() {
+	echo "usage: tools/agent-test <module-dir> [--all] [go test args/packages...]" >&2
+	echo "  e.g. tools/agent-test server ./authority/..." >&2
+}
+
+if [ "$#" -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+	usage
+	exit 2
+fi
+
+# Repo root of the worktree this script is run from (not the script's own
+# location), so every agent tests its own checkout.
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+module=$1
+shift
+
+case "$module" in
+	spec|core|client|server|engine|lab) ;;
+	*) echo "agent-test: unknown module '$module' (spec core client server engine lab)" >&2; exit 2 ;;
+esac
+if [ ! -d "$root/$module" ]; then
+	echo "agent-test: module directory '$root/$module' does not exist" >&2
+	exit 2
+fi
+
+all=0
+pkgs=()
+for arg in "$@"; do
+	if [ "$arg" = "--all" ]; then
+		all=1
+	else
+		pkgs+=("$arg")
+	fi
+done
+
+if [ "${#pkgs[@]}" -eq 0 ]; then
+	echo "agent-test: no packages given. Example: tools/agent-test $module ./some/pkg/..." >&2
+	echo "agent-test: to test the whole module, pass --all explicitly." >&2
+	exit 2
+fi
+
+for p in "${pkgs[@]}"; do
+	case "$p" in
+		./...|...|.)
+			if [ "$all" -ne 1 ]; then
+				echo "agent-test: refusing '$p' at module root without --all (CPU-heavy)." >&2
+				exit 2
+			fi
+			;;
+	esac
+done
+
+# Build tags come from the Makefile, the single source of truth. Read the
+# variables through a throwaway makefile fed on stdin-like fd so the Makefile
+# itself is not modified.
+tags=""
+case "$module" in
+	client) var=CLIENT_TAGS ;;
+	engine) var=ENGINE_TAGS ;;
+	server) var=SERVER_TAGS ;;
+	*) var="" ;;
+esac
+if [ -n "$var" ]; then
+	tags=$(make -s -f "$root/Makefile" -f <(printf 'agent-print-%%:\n\t@echo $($*)\n') "agent-print-$var")
+fi
+
+# Same lock file and mechanism as LOCKED in the Makefile.
+TEST_LOCK=${TEST_LOCK:-/tmp/meshvpn-test.lock}
+
+cmd=(go test -p 2 -trimpath -count=1 -gcflags=all=-d=checkptr=0)
+if [ -n "$tags" ]; then
+	cmd+=(-tags "$tags")
+fi
+cmd+=("${pkgs[@]}")
+
+echo "agent-test: $module: waiting for lock $TEST_LOCK (if another run is active)" >&2
+cd "$root/$module"
+exec flock "$TEST_LOCK" nice -n 19 ionice -c3 env GOMAXPROCS=4 "${cmd[@]}"
