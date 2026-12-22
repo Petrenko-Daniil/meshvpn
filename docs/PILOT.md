@@ -136,9 +136,10 @@ Never share `state.json`, `device.key`, `paths.json`, `invite.json`, or `*.key` 
 ## 9. Backup and restore of authority state
 
 `meshd backup` and `meshd restore` save and reload an authority's local state
-(the SQLite state database under `data_dir/authority/` and every file in
-`key_dir`). They are the pilot-level recovery path until the admin replica
-restore in `docs/CONTROL_PLANE.md` is available.
+(the SQLite state database under `data_dir/authority/`, every file in
+`key_dir` and the file named by `authority.secrets_file`). They are the
+pilot-level recovery path until the admin replica restore in
+`docs/CONTROL_PLANE.md` is available.
 
 ```sh
 meshd backup  --config /etc/meshd/meshd.json /root/meshd-backup-YYYYMMDD.tar
@@ -149,11 +150,28 @@ meshd restore --config /etc/meshd/meshd.json /root/meshd-backup-YYYYMMDD.tar
   (`VACUUM INTO`) and copies the key files into a tar archive. The archive is
   created with mode 0600 and an existing file is never overwritten. It
   contains private keys: store it like a key, off the server.
+- `backup` fails instead of leaving something out. If `authority.secrets` is
+  set inline in the config, backup refuses: move the secrets into an
+  `authority.secrets_file` first, because the config file is not archived.
+  A symlink, subdirectory or other non-regular entry in `key_dir`, or a
+  `secrets_file` that is not a regular file, is also an error. Dot-prefixed
+  regular files in `key_dir` (leftovers of atomic writes) are skipped.
 - `restore` unpacks into a staging area first, checks that the state database
   opens and is non-empty, and then moves files into place. It refuses to run
-  if the existing state database holds data or a key file already exists in
-  `key_dir`. Restore into a stopped daemon on a fresh host or after moving the
-  broken files aside.
+  if the existing state database holds data, a key file already exists in
+  `key_dir`, or the archive holds authority secrets while the config has no
+  `secrets_file`. Restore into a stopped daemon on a fresh host or after moving
+  the broken files aside.
+- Ownership: when `restore` runs as root, restored files take the owner and
+  group of the existing target directory (`key_dir`, `data_dir/authority`,
+  or the parent of `secrets_file`), so the daemon user can read them. Missing
+  directories take their parent's owner. A symlinked target directory is
+  refused, and files are re-owned with `lchown`, never through a link. Run
+  `restore` as root only if the target directory is already owned by the
+  daemon user (`User=` in `meshd.service`); otherwise run it as that user.
+- Archives made before this change contain no authority secrets. Restoring
+  one into a config with `secrets_file` prints a warning; the secrets file
+  must then be copied back by hand from the original host.
 - Neither command prints secret values; they report only counts and paths.
 - Removing users or nodes is not covered by this section; it needs new
   operation kinds in `spec/` and is tracked separately.
