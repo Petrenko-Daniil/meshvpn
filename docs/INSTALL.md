@@ -18,10 +18,12 @@ There are three binaries:
 
 `make dist` packages them (see [DIST.md](DIST.md)):
 
-- `dist/meshvpn-<VERSION>-linux-amd64.tar.gz` contains `meshctl`, `meshd`, `meshvpn`, and the
-  client's systemd unit with `install.sh` and `uninstall.sh` (from `client/packaging/systemd`).
+- `dist/meshvpn-<VERSION>-linux-amd64.tar.gz` contains `meshctl`, `meshd`, `meshvpn`, and every
+  file of the client's systemd package (`client/packaging/systemd`): the unit `meshvpn.service`,
+  `install.sh`, `uninstall.sh`, and `README.md`.
 - `dist/meshvpn-<VERSION>-windows-amd64.zip` contains `meshctl.exe`, `meshvpn.exe` (no `meshd`),
-  and `install.ps1`, `uninstall.ps1`, `fetch-wintun.ps1` (from `client/packaging/windows`).
+  and every file of `client/packaging/windows`: `install.ps1`, `uninstall.ps1`,
+  `fetch-wintun.ps1`, and `README.md`.
 - `dist/SHA256SUMS` lists the digests. Check them with `cd dist && sha256sum -c SHA256SUMS`.
 
 The archives are not signed and there are no package repositories yet.
