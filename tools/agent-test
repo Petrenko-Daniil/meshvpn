@@ -83,7 +83,7 @@ fi
 # Same lock file and mechanism as LOCKED in the Makefile.
 TEST_LOCK=${TEST_LOCK:-/tmp/meshvpn-test.lock}
 
-cmd=(go test -p 2 -trimpath -count=1 -gcflags=all=-d=checkptr=0)
+cmd=(go test -p 2 -count=1 -gcflags=all=-d=checkptr=0)
 if [ -n "$tags" ]; then
 	cmd+=(-tags "$tags")
 fi
