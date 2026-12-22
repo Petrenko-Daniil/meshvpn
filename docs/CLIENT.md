@@ -61,6 +61,7 @@ A single process is required because per-connection routing and per-connection t
 | `client/agent` | Bundle/view handling, storage, prober, event loop, CLI | `core/*`, `spec` | No (I/O) |
 | `client/engine` | `meshbox` embedding, `mesh` outbound, tracker, C10 adapter | `engine`, `core/path` types | No |
 | `client/platform/{linux,windows}` | TUN routes, kill switch, DNS, OS service | OS APIs | No |
+| `client/ui` | Flutter desktop status app (read-only; polls `meshvpn status --json`; no connect/disconnect yet) | Flutter SDK only (no extra pub dependencies) | No (I/O) |
 
 `core/path` never imports `engine` and performs no I/O, enabling deterministic simulation.
 
@@ -306,7 +307,7 @@ Nodes measure overlay neighbor edges and emit signed soft-state snapshots `{edge
 
 `NetworkBundle` delivers signed state (`Trust Chain` AUMs + `Config Log` ops + edge snapshots + sealed `device-creds`) over **any untrusted channel**: inside an active tunnel, node caches, CDN mirrors, local files, or offline QR codes.
 - **Verification and rollback protection:** clients verify the chain from their pinned `network_id`, check `bundle:issue` authorization on the pre-computed `ClientView` (because device slices omit other buckets' nodes), discard expired soft state (`spec/bundle/README.md`), and reject bundles older than local chain head / op vector.
-- **Staleness alert:** `meshvpn status` warns when bundle age exceeds `Tactics.SoftExpiryMs` (distinct from third-party subscription `soft_expiry`, CONTROL_PLANE §5.2).
+- **Staleness alert (planned, not yet implemented in `meshvpn status`):** warn when bundle age exceeds `Tactics.SoftExpiryMs` (distinct from third-party subscription `soft_expiry`, CONTROL_PLANE §5.2).
 - **Enroll:** `meshvpn enroll <file | URL | QR>` (device generates keypair locally; private key never leaves device). In MVP, `meshctl device add` produces the bundle + sealed credentials directly; `Invite`/`DeviceEnroll` + `UserToken` integrate post-MVP without wire-format changes.
 
 ---
@@ -356,10 +357,11 @@ If all entries fail, the client enters `no_path` with the kill switch locked and
 
 Implements the same `platform.Session` lifecycle (`Lock → Attach → Detach → Unlock`, `Down` cleanup):
 - **TUN:** `wintun` managed via `sing-tun`.
-- **Kill switch:** persistent **WFP** provider and sublayer at maximum weight across ALE connect/recv-accept v4/v6 layers: loopback → TUN LUID → `meshvpn.exe` ALE app ID + entry `IP:port/proto` → block DNS (`53`/`853`) off-TUN (suppressing Smart Multi-Homed Name Resolution) → DHCP/ND → LAN → block all other outbound (and inbound unless `--inbound-replies`). Persistent filters survive crashes and reboots until service takeover (single atomic WFP transaction) or `meshvpn down`.
-- **Routing:** without `fwmark`, entry sockets bypass TUN via `/32` routes on the physical gateway (persisted in `%ProgramData%\MeshVPN\routes.json` before attach and removed on `down`), while `0.0.0.0/1` and `128.0.0.0/1` route into TUN.
-- **DNS & Service:** TUN sets static DNS `198.18.0.3` (`netsh`, metric 1, `register=none`). `meshvpn service install|uninstall|start|stop` runs as a Windows Service with auto-restart (5s).
-- **Current limitations:** geo-split (`--geo-split`) is not yet supported on Windows (returns error); gateway changes require restart (fail-closed); IPv6 entries are unsupported.
+- **Kill switch and WFP persistence (`wfp/`):** opens WFP with a non-dynamic session (`flags == 0`) and installs a persistent provider (`ProviderKey`), persistent sublayer (`SublayerKey`, weight `0xffff`), and persistent filters (`fwpmFilterFlagPersistent`) across ALE connect/recv-accept v4/v6 layers: loopback → TUN LUID → `meshvpn.exe` ALE app ID + entry `IP:port/proto` → block DNS (`53`/`853`) off-TUN (suppressing Smart Multi-Homed Name Resolution) → DHCP/ND → LAN → block all other outbound (and inbound unless `--inbound-replies`). Provider and sublayer creation run outside the transaction (tolerating `already exists`); `Apply` deletes all filters belonging to `ProviderKey` and adds the new set inside a single WFP transaction (aborting on error), so no process sees a half-applied state. Persistent objects survive crashes and reboots until atomic takeover by a restarted `Apply` or idempotent removal by `Remove` (clean stop `Unlock` or `meshvpn down`).
+- **Routing (`session/`):** without `fwmark`, entry sockets bypass TUN via `/32` routes on the physical gateway (persisted in `%ProgramData%\MeshVPN\routes.json` before applying WFP and adding routes), while `0.0.0.0/1` and `128.0.0.0/1` route into TUN. `Detach` clears DNS and removes routes while keeping WFP armed; `Unlock` removes WFP only on a clean stop. `Down` best-effort deletes routes listed in `routes.json`, flushes DNS, removes `routes.json`, and removes the WFP kill switch.
+- **DNS:** TUN sets static DNS `198.18.0.3` (`netsh`, metric 1, `register=none`).
+- **Service and recovery (`service/`, `cmd/meshvpn/service_windows.go`):** `meshvpn service install [up flags...] | uninstall | start | stop` registers the `MeshVPN` service (`SERVICE_WIN32_OWN_PROCESS`, automatic start, `ErrorNormal`), logging to `%ProgramData%\MeshVPN\meshvpn.log`. `EnsureDir` creates or tightens `%ProgramData%\MeshVPN` (and any distinct `--state-dir`) with protected DACL `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` (SYSTEM and Administrators only, inheritance blocked); existing paths that are symlinks/reparse points or non-directories are rejected. Recovery policy configures 3 `ServiceRestart` actions with a `5s` delay (SCM repeats the last action for subsequent failures), a `24h` (`86400s`) reset period, and `OnNonCrashFailures = true`; if setting recovery actions fails during `install`, the newly created service is deleted immediately. SCM `Stop`/`Shutdown` deliver `SIGTERM` to `meshvpn up` for a clean stop (30s wait hint; 60s CLI timeout). A non-nil runner error reports service-specific exit code `1` so SCM applies recovery while persistent WFP keeps the host closed until restart takeover. `uninstall` stops and deletes the service, then runs `Down` to clean up any leftover state from a crashed run.
+- **Current limitations:** geo-split (`--geo-split`) is not yet supported on Windows (returns error); gateway changes require restart (fail-closed); IPv6 entries are unsupported. Unit tests verify the recovery policy, SCM handler, recovery conversion, and persistent WFP object specs without installing or running a live service.
 
 ### 11.6. Geo-Split Routing (Linux)
 
@@ -376,7 +378,8 @@ Routes domestic traffic directly over the physical interface to prevent VPN exit
 |---|---|
 | `meshvpn up [--view <file> \| --paths <file>]` | Enable kill switch → TUN → engine → path selection (`--view`/`--paths` for local/debug configs) |
 | `meshvpn down` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN |
-| `meshvpn status [--json]` | Active per-class paths, states, entry/exit, bundle age, probe budget |
+| `meshvpn status [--state-dir DIR] [--json]` | Secret-free runtime status from `status.json` (§12.2); does not yet emit per-class paths, bundle age, or probe budget |
+| `meshvpn service install [up flags...] \| uninstall \| start \| stop` | Manage the Windows `MeshVPN` service and failure recovery (§11.5) |
 | `meshvpn explain [dest \| class] [--json]` | Path selection rationale, alternatives, switch history (§4.9) |
 | `meshvpn enroll <file \| URL \| QR>` | Enroll device and store sealed credentials; `--update <file>` imports a new bundle |
 
@@ -391,6 +394,50 @@ Distributed as a single signed binary (`meshvpn`) + `systemd` unit (`client/pack
 5. **Notify:** signal `READY=1` to systemd.
 
 Shutdown (`SIGTERM`/`SIGINT`) reverses steps 4 → 2 → 1 (removing routes/DNS while kill switch remains active, stopping engine, then removing kill switch). Any error or `SIGKILL` leaves the kill switch armed (fail-closed) until restart or `meshvpn down`.
+
+### 12.2. `status --json` Schema (`client/cmd/meshvpn/status.go`)
+
+`meshvpn status [--state-dir DIR] [--json]` reads `status.json` from the client state directory (returning `state: "stopped"` when the file does not exist or has an empty `state`). When `running` is `true`, it verifies the PID is alive (`kill(pid, 0)` on Unix; `OpenProcess` + `GetExitCodeProcess` checking `STILL_ACTIVE` on Windows); a stale PID is reported as `running: false`, `state: "stopped"`, `uptime_seconds: 0`. For a live process with `started_at`, `uptime_seconds` is recomputed as whole seconds elapsed (clamped to `>= 0`).
+
+Only non-secret runtime fields are written (no addresses, credentials, keys, SNIs, or raw dial errors; `last_error` collapses whitespace and truncates to 512 bytes, and path failures record only path ID and reason code):
+
+| Field | Type | Omitted when | Notes |
+|---|---|---|---|
+| `state` | `string` | never | `starting`, `connecting`, `connected`, `degraded`, `no_path`, `stopping`, `stopped`, or `error` |
+| `mode` | `string` | empty | `tun` (`meshvpn up`) or `proxy` (`meshvpn run`) |
+| `pid` | `int` | zero/unset | Client process ID |
+| `running` | `bool` | never | Whether the recorded process is currently alive |
+| `started_at` | `string` | zero/unset | RFC 3339 UTC process start timestamp |
+| `updated_at` | `string` | zero/unset | RFC 3339 UTC last status write timestamp |
+| `uptime_seconds` | `int64` | never | Whole seconds elapsed while running (`0` when stopped) |
+| `path_id` | `string` | empty | Selected logical path identifier |
+| `server` | `string` | never | Selected entry node logical ID (`""` when none) |
+| `exit` | `string` | empty | Selected exit node logical ID (omitted when empty or equal to entry) |
+| `transport` | `string` | never | Transport profile identifier (`""` when none) |
+| `path_state` | `string` | empty | Selected path kernel readiness state |
+| `last_error` | `string` | never | Sanitized last error message (`""` when none) |
+| `bundle_seq` | `uint64` | zero/unset | Applied bundle sequence number |
+
+### 12.3. Desktop UI (`client/ui`)
+
+`client/ui/` is a pre-alpha Flutter desktop status client (`meshvpn_ui`, Dart SDK `^3.14.4`) with Linux (`client/ui/linux/`) and Windows (`client/ui/windows/`) runner scaffolds and zero extra pub dependencies (uses only `package:flutter/widgets.dart`, `uses-material-design: false`).
+
+- **Current scope (read-only):** displays a single status screen (`lib/status_screen.dart`) showing lifecycle state, current path (`server -> exit`, `server`, or `path_id`), optional `transport`/`path_state`/`path_id`/`mode`/`bundle_seq` rows, uptime, and last error.
+- **No connect/disconnect yet:** the default `CliVpnClient` (`lib/cli_vpn_client.dart`) polls `meshvpn status --json` every 2 seconds (reusing any in-flight poll) without privilege elevation and never runs mutating commands. The Connect/Disconnect button is disabled with an explanation (`canControl == false`), and `connect()`/`disconnect()` throw `UnsupportedError`.
+- **Flags / defines:** select the CLI binary with `--meshvpn-bin <path>` or `--dart-define=MESHVPN_BIN=<path>` (defaults to `meshvpn` on `PATH`). An in-memory `FakeVpnClient` (`lib/fake_vpn_client.dart`) is used in widget tests and selectable for demos via `--fake` or `--dart-define=MESHVPN_USE_FAKE=true`.
+
+Build and verify from `client/ui/`:
+
+```sh
+cd client/ui
+flutter pub get
+flutter analyze
+flutter test
+flutter build linux    # on Linux
+flutter build windows  # on Windows
+```
+
+CI (`.github/workflows/client-ui.yml`) runs `flutter pub get`, `flutter analyze`, and `flutter test` on `ubuntu-latest` with Flutter `3.50.4`.
 
 ---
 
