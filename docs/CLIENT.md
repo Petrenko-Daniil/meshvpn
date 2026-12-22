@@ -178,7 +178,7 @@ Upgrades require a ≥ 15% improvement sustained for ≥ 5m (`Tactics`), with a 
 
 ### 4.9. `meshvpn explain`
 
-Outputs chosen path, `ReasonCode`, ranked alternatives with costs/penalties, and recent switch history for a destination or class.
+`meshvpn explain [--json] FILE` reads an `--explain-log` snapshot file and prints path states, `ReasonCode`, switch history, state transitions, and probe counters. Live daemon queries, per-destination/`class` filtering, and ranked alternative cost breakdowns are planned (not yet implemented).
 
 ### 4.10. Authority Planner
 
@@ -308,7 +308,7 @@ Nodes measure overlay neighbor edges and emit signed soft-state snapshots `{edge
 `NetworkBundle` delivers signed state (`Trust Chain` AUMs + `Config Log` ops + edge snapshots + sealed `device-creds`) over **any untrusted channel**: inside an active tunnel, node caches, CDN mirrors, local files, or offline QR codes.
 - **Verification and rollback protection:** clients verify the chain from their pinned `network_id`, check `bundle:issue` authorization on the pre-computed `ClientView` (because device slices omit other buckets' nodes), discard expired soft state (`spec/bundle/README.md`), and reject bundles older than local chain head / op vector.
 - **Staleness alert (planned, not yet implemented in `meshvpn status`):** warn when bundle age exceeds `Tactics.SoftExpiryMs` (distinct from third-party subscription `soft_expiry`, CONTROL_PLANE §5.2).
-- **Enroll:** `meshvpn enroll <file | URL | QR>` (device generates keypair locally; private key never leaves device). In MVP, `meshctl device add` produces the bundle + sealed credentials directly; `Invite`/`DeviceEnroll` + `UserToken` integrate post-MVP without wire-format changes.
+- **Enroll:** `meshvpn enroll <invite>` accepts an invite file path or `meshvpn-invite:...` URI (device generates keypair locally via `meshvpn keygen` or on enroll; private key never leaves device; QR code input is planned, not yet implemented). In MVP, `meshctl device add` produces the bundle + sealed credentials directly; `Invite`/`DeviceEnroll` + `UserToken` integrate post-MVP without wire-format changes.
 
 ---
 
@@ -351,7 +351,7 @@ Tunneled only when the selected exit supports IPv6 in `ClientView`; otherwise bl
 
 ### 11.4. Bootstrap Under Kill Switch
 
-If all entries fail, the client enters `no_path` with the kill switch locked and prompts for an out-of-band bundle import (`meshvpn enroll --update <file>`), or explicit user-authorized single-host mirror fetch.
+If all entries fail, the client enters `no_path` with the kill switch locked and waits for a bundle update via `meshvpn bundle update` or an out-of-band import via `meshvpn up --bundle <file>` (`meshvpn enroll --update <file>` and single-host mirror fetch are planned, not yet implemented).
 
 ### 11.5. Windows Platform (`client/platform/windows`)
 
@@ -376,12 +376,19 @@ Routes domestic traffic directly over the physical interface to prevent VPN exit
 
 | Command | Action |
 |---|---|
-| `meshvpn up [--view <file> \| --paths <file>]` | Enable kill switch → TUN → engine → path selection (`--view`/`--paths` for local/debug configs) |
+| `meshvpn keygen [--state-dir DIR] [--force] [--json]` | Generate the local device keypair and print only the public key |
+| `meshvpn enroll <invite> [--state-dir DIR] [--force] [--timeout 30s] [--json]` | Enroll from an invite file or `meshvpn-invite:...` URI and store sealed credentials (`QR` input and `--update` are planned) |
+| `meshvpn bundle update [--state-dir DIR] [--timeout 30s] [--json]` | Fetch and install a newer verified bundle (direct first, then `tunnel.json` fallback) |
+| `meshvpn up [--bundle FILE \| --paths FILE] [--state-dir DIR] [--lan auto\|off\|CIDR,...] [--dns HOST[:PORT]] [--explain-log FILE]` | Enable kill switch → TUN → engine → path selection (defaults to the active enrolled bundle; `--paths` for legacy/debug configs) |
 | `meshvpn down` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN |
-| `meshvpn status [--state-dir DIR] [--json]` | Secret-free runtime status from `status.json` (§12.2); does not yet emit per-class paths, bundle age, or probe budget |
+| `meshvpn status [--state-dir DIR] [--json]` | Secret-free runtime status from `status.json` (§12.2); per-class paths, bundle age/staleness warning, and probe budget are planned |
 | `meshvpn service install [up flags...] \| uninstall \| start \| stop` | Manage the Windows `MeshVPN` service and failure recovery (§11.5) |
-| `meshvpn explain [dest \| class] [--json]` | Path selection rationale, alternatives, switch history (§4.9) |
-| `meshvpn enroll <file \| URL \| QR>` | Enroll device and store sealed credentials; `--update <file>` imports a new bundle |
+| `meshvpn run [--bundle FILE \| --paths FILE] [--state-dir DIR] [--listen HOST:PORT] [--explain-log FILE] [--log-level LEVEL]` | Local mixed SOCKS5/HTTP proxy mode without TUN or kill switch |
+| `meshvpn paths dump [--bundle FILE \| --paths FILE] [--state-dir DIR] [--transport LIST]` | Dump effective candidate paths as v0 `paths.json` (output contains credentials) |
+| `meshvpn timeline [--since 1h] [--session ID] [--json] [--dir DIR]` | Inspect the local flight-recorder telemetry ring |
+| `meshvpn fixture-config CLIENT_JSON [--sni NAME]... [--server ADDR]... [--transports LIST]` | Convert a fixture `client.json` to v0 `paths.json` |
+| `meshvpn explain [--json] FILE` | Print path states, `ReasonCode`, switch history, transitions, and probe stats from an `--explain-log` snapshot (§4.9); live `[dest \| class]` query is planned |
+| `meshvpn help` / `-h` / `--help` | Print CLI usage |
 
 Distributed as a single signed binary (`meshvpn`) + `systemd` unit (`client/packaging/systemd/meshvpn.service`, `Type=notify`, `Restart=on-failure`, invoking `meshvpn down` on `ExecStopPost` only on clean exit).
 
