@@ -6,12 +6,18 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
 
 > **Verification status:** Automated checks so far run only in CI or on loopback /
 > single-host network namespaces (`linux-smoke.yml`, `lab/e2e`, `lab/compat`,
-> `lab/load`, and `lab/loss`), not on real hardware or WAN links. Windows tests
-> and smoke workflows run on CI `windows-latest` runners, `androidvpn` is only
-> compiled/bound for `android/arm64` in CI, and the desktop UI (`client/ui`) is
-> tested only with a fake CLI runner and CI builds (read-only; connect/disconnect
-> awaits proposed ADR-0039). `lab/loss` uses ~0.1 ms loopback RTT and does not
-> measure per-segment TCP loss or XHTTP.
+> `lab/load`, `lab/loss`, and `lab/relay`), not on real hardware or WAN links.
+> `meshvpn up --rules` has never been tried with a real TUN (covered only by
+> unit/config tests, `meshvpn rules check`, and `meshvpn doctor --rules`).
+> Windows tests and smoke workflows run on CI `windows-latest` runners,
+> `androidvpn` is only compiled/bound for `android/arm64` in CI, and the desktop
+> UI (`client/ui`) is tested only with a fake CLI runner and CI builds
+> (read-only; connect/disconnect awaits proposed ADR-0039). `lab/loss` uses
+> ~0.1 ms loopback RTT, separates non-comparable Hysteria2 per-datagram UDP
+> drops from VLESS-REALITY new-connection TCP resets (userspace loopback cannot
+> model per-segment TCP loss), and omits XHTTP. `lab/relay` is a loopback-only
+> transparent SNI relay prototype (TCP TLS only, not anti-DPI, direct-vs-relay
+> only).
 
 ## 1. Archive and checksums
 
@@ -46,7 +52,9 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
       `--state-dir` / `--explain-log`) and starts `meshvpn` (use `--no-start` to skip the start).
       Alternatively, run `sudo meshvpn up` by hand.
 - [ ] Confirm `sudo meshvpn doctor` reports no unexpected failures (read-only; redacts secrets,
-      keys, tokens, URLs, and server addresses; supports `--state-dir`, `--timeout`, and `--json`).
+      keys, tokens, URLs, and server addresses; supports `--state-dir`, `--rules`, `--timeout`,
+      and `--json`). With `--rules FILE`, the `local_rules` check validates rules against the
+      default `up` TUN config and omits rule IDs, domains, CIDRs, and file paths.
 - [ ] Confirm `sudo meshvpn status --json` shows `"state": "connected"` and contains no
       IPs, keys, SNIs, or credentials.
 - [ ] Verify normal traffic works and DNS resolves inside the tunnel.
@@ -65,7 +73,29 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
       the tunnel keeps working and `meshvpn status` shows `last_error: geo-split reload: ...`.
 - [ ] Restore the valid file and reload again; confirm `last_error` clears.
 
-## 5. `SIGKILL` fail-closed recovery and uninstall
+## 5. Local override rules (`--rules`, optional)
+
+`meshvpn up --rules` has **never been tried with a real TUN**; verify carefully on a test host.
+`direct` rules reject `/0`, IPv4 prefixes broader than `/8`, IPv6 prefixes broader than `/16`,
+single-label domain suffixes, and combined direct IPv4 sets covering more than half of IPv4 space
+(`tunnel` rules are unrestricted). Under `meshvpn up`, `direct` rules are rejected before the kill
+switch is installed if geo-split direct marking is unavailable or if an IPv6 CIDR is used while
+`IPv4Only` is active. Direct domain names are resolved by `--geo-dns` over plaintext UDP/53
+outside the tunnel.
+
+- [ ] Validate the file offline with `meshvpn rules check rules.json` (no client start or OS
+      networking), and test sample targets with `--domain example.test` or `--ip 192.0.2.1`
+      (optional `--json`).
+- [ ] Run `sudo meshvpn doctor --rules rules.json` and confirm `local_rules` passes with no
+      unexpected kill-switch compatibility warnings (output omits rule IDs, domains, CIDRs, and
+      file paths).
+- [ ] Start with `sudo meshvpn up --rules rules.json` on a real TUN, confirm a `direct` rule
+      exits directly via the geo-split mark and a `tunnel` rule stays inside the tunnel, verify
+      DNS resolution matches rule actions, and confirm `sudo meshvpn down` cleans up normally.
+- [ ] On Windows, confirm `meshvpn service install --rules ...` stores an absolute path
+      (services run from `System32`).
+
+## 6. `SIGKILL` fail-closed recovery and uninstall
 
 - [ ] While connected, kill the client process:
       `sudo kill -9 "$(systemctl show -p MainPID --value meshvpn)"`.
@@ -82,7 +112,7 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
       binary, unit, or state if service or kill-switch cleanup fails; `--purge` requires target
       directory basename `meshvpn` without symlinks or `.`/`..` segments.
 
-## 6. Bundle soft-expiry warning
+## 7. Bundle soft-expiry warning
 
 - [ ] If the device stays offline past the bundle's soft expiry (`NotAfter` or
       `Created + Tactics.SoftExpiryMs`), confirm:
@@ -91,7 +121,7 @@ All addresses below are documentation placeholders (`192.0.2.0/24`).
   - The client logs the warning when starting or when expiry passes while running.
 - [ ] Reconnect and run `sudo meshvpn bundle update`; confirm the warning clears.
 
-## 7. Reporting an issue
+## 8. Reporting an issue
 
 Attach only secret-free output:
 

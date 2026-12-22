@@ -23,10 +23,13 @@ All notable changes to MeshVPN are recorded here. The project is pre-alpha: wire
   `uninstall.sh` validates purge paths (basename `meshvpn`, no symlinks or `.`/`..`) and aborts
   before removing binaries, units, or state if service or kill-switch cleanup fails.
 - **Diagnostics (`meshvpn doctor`).** Added read-only `meshvpn doctor` (`--state-dir`,
-  `--timeout`, `--json`) checking enrollment, bundle age and soft expiry, clock skew against the
-  authority, state-directory permissions, TUN/privileges, `nft`/`ip` or Windows service presence,
-  authority reachability, and TCP entry reachability. Prints fix hints and redacts secrets, keys,
-  tokens, URLs, and server addresses.
+  `--rules`, `--timeout`, `--json`) checking enrollment, bundle age and soft expiry, clock skew
+  against the authority, state-directory permissions, TUN/privileges, `nft`/`ip` or Windows service
+  presence, authority reachability, and TCP entry reachability. With `--rules FILE`, runs a
+  read-only `local_rules` check delegated to `engine.ValidateLocalRules` using the default `up`
+  TUN configuration, reporting counts and kill-switch compatibility warnings without printing rule
+  IDs, domains, CIDRs, or file paths. Prints fix hints and redacts secrets, keys, tokens, URLs,
+  and server addresses.
 - **Kill switch and recovery.** Routes and DNS settings are restored after a default-gateway
   change or a sleep/resume. Partial setup is rolled back. Windows firewall filters are cleaned up
   after a crash, and `FWP_UINT8` filter weights stay within `0..15`.
@@ -43,10 +46,23 @@ All notable changes to MeshVPN are recorded here. The project is pre-alpha: wire
 - **Enrollment hardening.** Enrollment rejects bundle rollbacks and malformed metadata, proves
   possession of the device key when fetching a bundle, and now has fuzz tests for untrusted-input
   parsers and bounded state file reads.
-- **Local override rules foundation.** Added `client/rules`, a pure parser, validator, and
-  deterministic ordered first-match-wins matcher for local `direct` and `tunnel` overrides (strict
-  JSON checks, IDNA/punycode domain normalization, CIDR normalization rejecting `/0` on `direct`).
-  Not yet wired into the engine or any spec wire format.
+- **Local override rules (`client/rules`, `--rules`).** Added `client/rules`, a pure parser,
+  validator, and deterministic ordered first-match-wins matcher for local `direct` and `tunnel`
+  overrides (strict JSON checks, IDNA/punycode domain normalization, CIDR normalization, and
+  `rules.NormalizeQueryDomain` so CLI queries match `RuleSet.Match`), and wired it into the engine
+  and CLI via optional `--rules FILE` on `meshvpn up` and `meshvpn run`. Rules are inserted in
+  document order (`domain_suffix` before `ip_cidr`, OR semantics) after control, `sniff`,
+  `hijack-dns`, and port-853 rules and ahead of the explicitly located built-in geo-split rule;
+  matching `domain_suffix` entries also prepend DNS rules when geo-split is active. Direct-rule
+  safety bounds reject `/0`, IPv4 prefixes broader than `/8`, IPv6 prefixes broader than `/16`,
+  single-label domain suffixes, and combined direct IPv4 sets (after merging overlaps) covering
+  more than half of IPv4 space (`tunnel` rules remain unrestricted). Under `meshvpn up`, `direct`
+  rules are rejected before installing the kill switch when geo-split direct marking is unavailable
+  or when an IPv6 CIDR is present while `IPv4Only` is set. Direct domain names are resolved by
+  the domestic UDP/53 resolver outside the tunnel in clear text. On Windows service install,
+  `--rules` is resolved to an absolute path because services run from `System32`. Added offline
+  `meshvpn rules check FILE [--domain X | --ip Y] [--json]` to validate files and inspect rule
+  matches without starting the client or touching OS networking. No `spec/` wire format yet.
 - **Android groundwork.** Added `client/androidvpn`, a `gomobile`-bindable `VpnService` runner,
   plus external TUN fd and socket protect callback support in the engine wrapper. It is not yet a
   full Android app.
@@ -119,7 +135,12 @@ All notable changes to MeshVPN are recorded here. The project is pre-alpha: wire
 - Added loopback test suites in `lab/`: `e2e` install-doc, restart/revocation, TCP/UDP chaos
   failover, and third-party subscription tests; `compat` mihomo (clash), userspace AWG, and
   xray/sing-box lifecycle checks; opt-in `load` (10k-device loopback) and `loss` (real client
-  engine behind an in-process lossy relay at 0/1/5/15% loss).
+  engine behind an in-process lossy relay at 0/1/5/15% with Hysteria2 per-datagram UDP drops and
+  VLESS-REALITY new-connection TCP resets separated into distinct, non-comparable tables); and
+  `relay` (loopback-only transparent SNI relay prototype for ADR-0040 §3.3 with strict non-empty
+  loopback client IP and domain allowlists, an injected resolver restricted to loopback, verbatim
+  TLS ClientHello replay without TLS termination, bidirectional TCP splice, and an opt-in
+  direct-vs-relay loopback benchmark).
 - Added/updated CI workflows: `linux-smoke.yml` (netns tunnel, `SIGKILL` recovery, `down`, and
   cleanup, with authority bound to overlay address), `windows-smoke.yml` (server/enroll/service/
   TUN/uninstall with `meshd` kept in the service step and `3s` poll interval), `windows.yml`
@@ -137,16 +158,24 @@ All notable changes to MeshVPN are recorded here. The project is pre-alpha: wire
   - Windows Go tests, `meshctl`/`meshd` tests, package install/uninstall, and `windows-smoke.yml`
     run on CI `windows-latest` runners, not on physical Windows hardware or real sleep/resume and
     network-change cycles.
+  - `meshvpn up --rules` has never been tried with a real TUN; it is covered only by unit/config
+    tests, `meshvpn rules check`, and `meshvpn doctor --rules`.
   - `lab/loss` runs at ~0.1 ms loopback RTT (which masks real packet-loss throughput penalties),
-    simulates TCP loss only as whole new-connection resets rather than per-segment drops, omits
-    XHTTP, and observed unexplained 9/10 direct-control connect failures plus occasional VLESS
-    bulk SOCKS failures.
+    separates Hysteria2 per-datagram UDP drops from VLESS-REALITY new-connection TCP resets into
+    non-comparable tables (a userspace loopback relay cannot model TCP segment loss honestly
+    without kernel-level impairment such as `tc netem`), omits XHTTP, and observed unexplained
+    9/10 direct-control connect failures plus occasional VLESS-REALITY bulk SOCKS failures (1 of
+    3 runs at 1% and 5%).
+  - `lab/relay` is a loopback-only prototype (TCP TLS only, no DNS steering, firewall, TUN, or
+    tunnel-path comparison; ECH exposes only the outer SNI). It is not an anti-DPI mechanism and
+    does not predict WAN or censorship behavior.
   - `client/androidvpn` is only compiled and bound for `android/arm64` in CI; it is not yet a full
     Android app and has not been tested on a physical Android device.
   - The desktop status app (`client/ui`) is tested with a fake CLI runner and CI builds, not
     against an installed daemon/service on real hardware. It remains read-only (connect/disconnect
     disabled pending proposed `ADR-0039`).
-- `client/rules` is not yet wired into the client engine or `spec/`.
+- `client/rules` is wired into the client engine via `--rules`, but has no `spec/` wire format or
+  central rule distribution (ADR-0040 remains proposed).
 - Explicit `systemctl restart meshvpn` sends `SIGTERM` and briefly removes the nftables kill
   switch; `install.sh` avoids that gap during active upgrades by sending `SIGKILL` when `--tun`
   and `--mark` are unchanged.
