@@ -1,7 +1,7 @@
 # MeshVPN workspace Makefile. Run `make help`.
 
 SHELL     := bash
-MODULES   := spec core engine client server lab
+MODULES   := spec core engine client server lab api
 TOOLS_DIR := $(CURDIR)/.tools
 BIN_DIR   := $(CURDIR)/bin
 DIST_DIR  := $(CURDIR)/dist
@@ -31,7 +31,7 @@ export PATH := $(TOOLS_DIR):$(PATH)
 
 .PHONY: vectors-check hooks-test engine-src
 .PHONY: help hooks tools check fmt fmt-check vet lint test secrets build dist build-windows-check check-windows check-android clean \
-        test-compat test-api $(addprefix test-,$(MODULES))
+        test-compat $(addprefix test-,$(MODULES))
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n",$$1,$$2}'
@@ -92,10 +92,6 @@ test: $(addprefix test-,$(MODULES)) ## Run all tests
 $(addprefix test-,$(filter-out client engine server lab,$(MODULES))): test-%:
 	@echo "test $*"; cd $* && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) ./...
 
-# Admin API (api/, separate submodule; not in MODULES: make check does not cover it yet).
-test-api: ## Run admin API tests (api/ submodule)
-	@echo "test api"; cd api && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) ./...
-
 test-server: engine-src
 	@echo "test server"; cd server && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(SERVER_TAGS)' ./...
 
@@ -120,7 +116,9 @@ test-engine: engine-src
 test-client: engine-src
 	@echo "test client"; cd client && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' -skip '^TestXray' ./...
 	@echo "test client: Xray conformance"; \
-	if xray=$$(tools/fetch-xray.sh); then export MESHVPN_XRAY="$$xray"; \
+	if [ -n "$$MESHVPN_XRAY" ]; then :; \
+	elif xray=$$(tools/fetch-xray.sh); then export MESHVPN_XRAY="$$xray"; \
+	elif [ "$$MESHVPN_REQUIRE_XRAY" = 1 ]; then echo "test client: ERROR: Xray unavailable (MESHVPN_REQUIRE_XRAY=1)"; exit 1; \
 	else echo "test client: WARNING: Xray unavailable (offline?), the Xray conformance tests skip"; fi; \
 	cd client && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(CLIENT_TAGS)' -gcflags=all=-d=checkptr=0 -run '^TestXray' -v ./engine/
 
