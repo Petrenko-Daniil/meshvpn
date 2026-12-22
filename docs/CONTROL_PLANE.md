@@ -685,7 +685,7 @@ Control traffic uses **no dedicated public port**; it runs inside data-plane tun
 | Recipient | Chain | Log Scope | Secrets |
 |---|---|---|---|
 | Authority | Full | Full | `cred_secret[g]`, `pseudo_secret`, `sub_secret[g]`, pinned creds |
-| Trusted node | Full | `Network`, own `Node`, `TransportProfile`, own `AwgLease` ops, policies, tactics; users only as `NodeSlots` (bundle field 15) — never `User`/`Device` ops | Own `K_N[g]` via field 14 `NodeKeys` (incl. `g − 1` during `g_grace`), node-targeted pinned creds |
+| Trusted node | Full | `Network`, own `Node`, `TransportProfile`, policies, tactics; users and their AWG addresses only as `NodeSlots` (bundle field 15) — never `User`/`Device`/`AwgLease` ops | Own `K_N[g]` via field 14 `NodeKeys` (incl. `g − 1` during `g_grace`), node-targeted pinned creds |
 | Untrusted / Home node | Verification keys | Own `Node`, permitted classes/devices; users only as `NodeSlots` (bundle field 15) — never `User`/`Device` ops | Own `K_N[g]` via field 14 `NodeKeys` (incl. `g − 1` during `g_grace`) |
 | Device | Verification keys | Own `User`/`Device`/`Plan`, allowed tactics | Derived creds + `BundleToken` / `UserToken` |
 
