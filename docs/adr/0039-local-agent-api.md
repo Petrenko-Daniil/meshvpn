@@ -1,6 +1,6 @@
 # ADR-0039: Local Agent IPC API
 
-**Status:** proposed · 2026-12-22 (decision of the project lead, 2026-12-22) · Supplements [ADR-0023](0023-client-engine-embedded.md), [ADR-0029](0029-meshbox-engine.md) · Refs: #8
+**Status:** accepted · 2026-12-23 (decisions of the project lead, 2026-12-22 and issue #26) · Supplements [ADR-0023](0023-client-engine-embedded.md), [ADR-0029](0029-meshbox-engine.md) · Refs: #8
 
 ## 1. Context
 
@@ -243,7 +243,7 @@ The v1 command set is intentionally small and fixed to five commands:
   - `payload` (`string`, required):
     - For `"invite"`: UTF-8 `meshvpn-invite:...` URI or invite JSON, max `64 KiB` (matching `maxInviteInputBytes` in `client/cmd/meshvpn/enroll.go`).
     - For `"bundle"`: standard base64-encoded canonical CBOR `NetworkBundle`, decoded max `8 MiB`.
-  - `replace` (`bool`, optional, default `false`): whether replacing an existing enrollment is requested when `kind == "invite"`. Agent policy may reject `replace: true` with `unauthorized` (see Open Questions).
+  - `replace` (`bool`, optional, default `false`): whether replacing an existing enrollment is requested when `kind == "invite"`. Over IPC the agent always rejects `replace: true` with `unauthorized` (§12, D3); replacement is possible only through the elevated CLI.
 - **No file paths:** The unprivileged UI reads any user-selected file itself (with size limits) and transmits the bytes inline. The privileged agent never opens caller-supplied paths.
 - **Result:**
   ```json
@@ -328,10 +328,14 @@ Every failed call returns `ok: false` with a structured `error` object:
   4. Replace `CliVpnClient` in `client/ui` with the IPC client while retaining `FakeVpnClient` for widget tests.
   5. Keep Android on `client/androidvpn` (`gomobile` AAR + Flutter platform channel), mirroring the same logical command/event model without sockets or pipes.
 
-## 12. Open Questions
+## 12. Decisions (issue #26)
 
-1. **Q1 (Linux group):** Default group name for `/run/meshvpn/agent.sock` (e.g. `meshvpn` created during package install) and whether desktop installers add the invoking user automatically.
-2. **Q2 (Windows authorized SIDs):** Beyond `SYSTEM` and `Administrators`, should the default DACL grant access to the interactive console user SID, a dedicated `meshvpn-users` group, or an explicit SID recorded during `service install`?
-3. **Q3 (`import` replacement policy):** Should `import` with `kind: "invite"` and `replace: true` be permitted over IPC, or restricted to elevated CLI (`meshvpn enroll --force`)?
-4. **Q4 (Future read-only diagnostics):** Should `explain` / `doctor` summaries be added as additive `v = 1.x` commands or a follow-up ADR?
-5. **Q5 (Spec vectors):** Whether to codify this JSON schema and frame test vectors under `spec/` before implementing the Go listener and Dart client.
+Former open questions are resolved by the project lead:
+
+1. **D1 (Linux group):** the authorized group is `meshvpn`, created at package install. `/run/meshvpn` is `root:meshvpn`, mode `0750`; the socket is `0660`. Installers do not add users silently beyond what the package policy states; membership is an explicit administrator action or an installer step the user confirms.
+2. **D2 (Windows principals):** the pipe DACL grants exactly `SYSTEM`, `Administrators` and the SID of the user who ran `service install` (recorded at install time). No broader group, no `Everyone`/`Users`.
+3. **D3 (`import` replacement):** `replace: true` is never honored over IPC. Replacing an enrollment is done only by the elevated CLI (`meshvpn enroll --force`). The field stays in the schema; the agent answers `unauthorized`.
+4. **D4 (diagnostics):** read-only `explain` / `doctor` summaries are deferred. They may be added later as additive `v = 1.x` commands or by a follow-up ADR, with the redaction rules of §10.
+5. **D5 (spec first):** the JSON schema and frame test vectors are written in `spec/` before the Go listener and the Dart client (contract before code, `AGENTS.md` §4).
+
+Next steps in §11 now start from step 2 (spec schema and vectors).
