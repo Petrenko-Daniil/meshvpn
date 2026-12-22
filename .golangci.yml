@@ -63,7 +63,7 @@ linters:
         linters:
           - depguard
           - forbidigo
-      - path-except: '(^|/)core/(chain|oplog|creds|sync|hlc|cbor|path)(/|$)'
+      - path-except: '(^|/)core/(chain|oplog|creds|sync|hlc|cbor|path|compile|extsub|quota)(/|$)'
         linters:
           - depguard
           - forbidigo
