@@ -1,11 +1,109 @@
 name: check
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main, dev]
   schedule:
     - cron: "0 3 * * *"
+
+env:
+  # Runs a make target while streaming output and emitting ::error
+  # annotations for failing make targets and failed Go tests/packages.
+  RUN_MAKE: |
+    set -euo pipefail
+    target="$1"
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
+    set +e
+    PATH="$PWD/.tools:$PATH" make "$target" 2>&1 | tee "$log"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+      targets="$(sed -nE 's/^make(\[[0-9]+\])?: \*\*\* \[([^]]*: )?([^]]+)\] Error .*/\3/p' "$log" | awk '!seen[$0]++{if(n++)printf ", "; printf "%s", $0}')"
+      if [ -n "$targets" ]; then
+        echo "::error title=Make target failed::${targets} (exit ${rc})"
+      else
+        echo "::error title=Make failed::${target} (exit ${rc})"
+      fi
+      annots="$(tr -d '\r' <"$log" | awk '
+        function esc(s) {
+          gsub(/%/, "%25", s)
+          gsub(/\r/, "%0D", s)
+          gsub(/\n/, "%0A", s)
+          return s
+        }
+        function trim(s) {
+          sub(/^[[:space:]]+/, "", s)
+          sub(/[[:space:]]+$/, "", s)
+          return s
+        }
+        function flush() {
+          if (cur != "" && !seen[cur]++) {
+            order[++n] = cur
+            msg[cur] = curmsg
+          }
+          cur = ""
+          curmsg = ""
+          lines = 0
+        }
+        /^[[:space:]]*--- FAIL: / {
+          flush()
+          line = $0
+          sub(/^[[:space:]]*--- FAIL: /, "", line)
+          sub(/[[:space:]].*$/, "", line)
+          cur = line
+          next
+        }
+        /^[[:space:]]*--- (PASS|SKIP): / || /^=== (RUN|PAUSE|CONT) / || /^(FAIL|ok|PASS)([[:space:]]|$)/ || /^panic:/ {
+          flush()
+          next
+        }
+        cur != "" {
+          t = trim($0)
+          if (t != "" && lines < 5) {
+            if (length(t) > 240) {
+              t = substr(t, 1, 237) "..."
+            }
+            curmsg = (curmsg == "" ? t : curmsg "\n" t)
+            lines++
+          }
+        }
+        END {
+          flush()
+          for (i = 1; i <= n && i <= 7; i++) {
+            name = order[i]
+            if (msg[name] != "") {
+              print "::error title=Test failed::" esc(name ": " msg[name])
+            } else {
+              print "::error title=Test failed::" esc(name)
+            }
+          }
+          if (n > 7) {
+            rest = ""
+            for (i = 8; i <= n; i++) {
+              rest = (rest == "" ? order[i] : rest ", " order[i])
+            }
+            print "::error title=More failed tests::" esc(rest)
+          }
+        }
+      ')"
+      emitted=0
+      if [ -n "$annots" ]; then
+        printf '%s\n' "$annots"
+        emitted="$(awk 'END{print NR}' <<<"$annots")"
+      fi
+      pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*\[.*failed\])$/\1/p' "$log" | awk '!seen[$0]++')"
+      if [ "$emitted" -eq 0 ] && [ -z "$pkgs" ]; then
+        pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*)$/\1/p' "$log" | awk '!seen[$0]++')"
+      fi
+      if [ -n "$pkgs" ] && [ "$emitted" -lt 9 ]; then
+        limit=$((9 - emitted))
+        awk -v lim="$limit" 'NR<=lim { print "::error title=Package failed::" $0 }' <<<"$pkgs"
+      fi
+    fi
+    exit "$rc"
 
 jobs:
   check:
@@ -14,101 +112,6 @@ jobs:
     env:
       MESHVPN_REQUIRE_NETNS: "1"
       MESHVPN_REQUIRE_XRAY: "1"
-      # Runs a make target while streaming output and emitting ::error
-      # annotations for failing make targets and failed Go tests/packages.
-      RUN_MAKE: |
-        set -euo pipefail
-        target="$1"
-        log="$(mktemp)"
-        trap 'rm -f "$log"' EXIT
-        set +e
-        PATH="$PWD/.tools:$PATH" make "$target" 2>&1 | tee "$log"
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-          targets="$(sed -nE 's/^make(\[[0-9]+\])?: \*\*\* \[([^]]*: )?([^]]+)\] Error .*/\3/p' "$log" | awk '!seen[$0]++{if(n++)printf ", "; printf "%s", $0}')"
-          if [ -n "$targets" ]; then
-            echo "::error title=Make target failed::${targets} (exit ${rc})"
-          else
-            echo "::error title=Make failed::${target} (exit ${rc})"
-          fi
-          annots="$(tr -d '\r' <"$log" | awk '
-            function esc(s) {
-              gsub(/%/, "%25", s)
-              gsub(/\r/, "%0D", s)
-              gsub(/\n/, "%0A", s)
-              return s
-            }
-            function trim(s) {
-              sub(/^[[:space:]]+/, "", s)
-              sub(/[[:space:]]+$/, "", s)
-              return s
-            }
-            function flush() {
-              if (cur != "" && !seen[cur]++) {
-                order[++n] = cur
-                msg[cur] = curmsg
-              }
-              cur = ""
-              curmsg = ""
-              lines = 0
-            }
-            /^[[:space:]]*--- FAIL: / {
-              flush()
-              line = $0
-              sub(/^[[:space:]]*--- FAIL: /, "", line)
-              sub(/[[:space:]].*$/, "", line)
-              cur = line
-              next
-            }
-            /^[[:space:]]*--- (PASS|SKIP): / || /^=== (RUN|PAUSE|CONT) / || /^(FAIL|ok|PASS)([[:space:]]|$)/ || /^panic:/ {
-              flush()
-              next
-            }
-            cur != "" {
-              t = trim($0)
-              if (t != "" && lines < 5) {
-                if (length(t) > 240) {
-                  t = substr(t, 1, 237) "..."
-                }
-                curmsg = (curmsg == "" ? t : curmsg "\n" t)
-                lines++
-              }
-            }
-            END {
-              flush()
-              for (i = 1; i <= n && i <= 7; i++) {
-                name = order[i]
-                if (msg[name] != "") {
-                  print "::error title=Test failed::" esc(name ": " msg[name])
-                } else {
-                  print "::error title=Test failed::" esc(name)
-                }
-              }
-              if (n > 7) {
-                rest = ""
-                for (i = 8; i <= n; i++) {
-                  rest = (rest == "" ? order[i] : rest ", " order[i])
-                }
-                print "::error title=More failed tests::" esc(rest)
-              }
-            }
-          ')"
-          emitted=0
-          if [ -n "$annots" ]; then
-            printf '%s\n' "$annots"
-            emitted="$(awk 'END{print NR}' <<<"$annots")"
-          fi
-          pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*\[.*failed\])$/\1/p' "$log" | awk '!seen[$0]++')"
-          if [ "$emitted" -eq 0 ] && [ -z "$pkgs" ]; then
-            pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*)$/\1/p' "$log" | awk '!seen[$0]++')"
-          fi
-          if [ -n "$pkgs" ] && [ "$emitted" -lt 9 ]; then
-            limit=$((9 - emitted))
-            awk -v lim="$limit" 'NR<=lim { print "::error title=Package failed::" $0 }' <<<"$pkgs"
-          fi
-        fi
-        exit "$rc"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,3 +147,34 @@ jobs:
       - name: Full check (nightly)
         if: github.event_name == 'schedule'
         run: bash -c "$RUN_MAKE" _ check
+
+  compat:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
+      - name: Fetch pinned third-party client binaries
+        run: |
+          set -euo pipefail
+          # Fail instead of letting make test-compat warn and skip a core.
+          # Each script verifies the release artifact against a pinned SHA-256.
+          for script in \
+            tools/fetch-xray.sh \
+            lab/compat/fetch-singbox.sh \
+            lab/compat/fetch-hysteria.sh \
+            lab/compat/fetch-mihomo.sh; do
+            bin="$("$script")"
+            test -x "$bin"
+          done
+      - name: Third-party client compatibility matrix (nightly)
+        run: bash -c "$RUN_MAKE" _ test-compat
