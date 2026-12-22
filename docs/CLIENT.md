@@ -378,7 +378,7 @@ Routes domestic traffic directly over the physical interface to prevent VPN exit
 - **Engine (`TUNConfig.GeoSplit`):** `sniff` → `hijack-dns` (53) → port 853 forced to `mesh` → `rule_set [geo-ip, geo-domain]` → `geo-direct` (`direct` outbound with `routing_mark 0x4d57`); `final` → `mesh`.
 - **Routing & kill switch:** `fwmark 0x4d57 lookup main` (priority `0x4d56 - 2`, configurable via `--geo-mark`) bypasses TUN; only `CAP_NET_ADMIN` processes can set `SO_MARK`. `nftables` allows `0x4d57` IPv4 outbound and port-53 UDP to `--geo-dns` (default `77.88.8.8`), dropping 853/other resolvers and preserving IPv6 block.
 - **Lists & reload (`client/engine/geosplit`):** embedded `ru-cidr.txt` (RIPE NCC `RU` delegations) and `ru-domains.txt` (punycode-normalized suffixes), overridable via `--geo-dir` (`/etc/meshvpn/geo`). `SIGHUP` (`systemctl reload meshvpn`) validates and atomically updates `/run/meshvpn/geo` without dropping the tunnel (invalid lists keep prior rules active and set `last_error`; a subsequent valid reload clears `geo-split reload: `).
-- **Local override rules (`--rules FILE`, `client/rules`):** optional JSON override file (ADR-0040 stage 1: `version: 1`, `direct`/`tunnel` actions, `domain_suffix` and `ip_cidr` matchers, first match wins, `domain_suffix` checked before `ip_cidr` within a rule). Omitting `--rules` leaves default routing unchanged. When present, rules are translated into the engine routing config **ahead of** the built-in geo-split rules and **after** the `control` proxy rule, `sniff`, `hijack-dns` (port 53), and port-853-to-`mesh` rules; with geo-split active, matching `domain_suffix` entries also prepend `dns.rules` ahead of `geo-domain` (`tunnel` → `tunnel`, `direct` → `domestic`). Kill switch semantics are never weakened: under `meshvpn up`, any `direct` rule is rejected before installing the kill switch if geo-split direct marking is unavailable (Linux `--geo-split=false`, Windows) or if it contains an IPv6 CIDR while IPv6 is blocked by the kill switch (`IPv4Only`). `meshvpn run --rules FILE` has no TUN or kill switch and routes `direct` rules to the unmarked `direct` outbound.
+- **Local override rules (`--rules FILE`, `client/rules`):** optional JSON override file (ADR-0040 stage 1: `version: 1`, `direct`/`tunnel` actions, `domain_suffix` and `ip_cidr` matchers, first match wins, `domain_suffix` checked before `ip_cidr` within a rule). Omitting `--rules` leaves default routing unchanged. When present, rules are translated into the engine routing config **ahead of** the built-in geo-split rules and **after** the `control` proxy rule, `sniff`, `hijack-dns` (port 53), and port-853-to-`mesh` rules; with geo-split active, matching `domain_suffix` entries also prepend `dns.rules` ahead of `geo-domain` (`tunnel` → `tunnel`, `direct` → `domestic`). Kill switch semantics are never weakened: under `meshvpn up`, any `direct` rule is rejected before installing the kill switch if geo-split direct marking is unavailable (Linux `--geo-split=false`, Windows) or if it contains an IPv6 CIDR while IPv6 is blocked by the kill switch (`IPv4Only`). `meshvpn run --rules FILE` has no TUN or kill switch and routes `direct` rules to the unmarked `direct` outbound. Use `meshvpn rules check FILE [--domain X | --ip Y] [--json]` to validate a rules file and inspect which rule matches without starting the client, or `meshvpn doctor --rules FILE` to include read-only local rules validation in diagnostics.
 
 ### 11.7. Android (`client/androidvpn` and Compile-Only Preparation)
 
@@ -410,9 +410,10 @@ Still missing for a working Android client:
 | `meshvpn up [--bundle FILE \| --paths FILE] [--state-dir DIR] [--lan auto\|off\|CIDR,...] [--dns HOST[:PORT]] [--rules FILE] [--explain-log FILE]` | Enable kill switch → TUN → engine → path selection (defaults to the active enrolled bundle; `--paths` for legacy/debug configs; optional `--rules` overrides ahead of geo-split) |
 | `meshvpn down` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN |
 | `meshvpn status [--state-dir DIR] [--json]` | Secret-free runtime status and bundle soft-expiry warning from `status.json` (§12.2); per-class paths and probe budget are planned |
-| `meshvpn doctor [--state-dir DIR] [--timeout 5s] [--json]` | Read-only pilot diagnostics with fix hints and redacted output (§12.4) |
+| `meshvpn doctor [--state-dir DIR] [--rules FILE] [--timeout 5s] [--json]` | Read-only pilot diagnostics with fix hints and redacted output (§12.4) |
 | `meshvpn service install [up flags...] \| uninstall \| start \| stop` | Manage the Windows `MeshVPN` service and failure recovery (§11.5) |
 | `meshvpn run [--bundle FILE \| --paths FILE] [--state-dir DIR] [--listen HOST:PORT] [--rules FILE] [--explain-log FILE] [--log-level LEVEL]` | Local mixed SOCKS5/HTTP proxy mode without TUN or kill switch (optional `--rules` overrides) |
+| `meshvpn rules check FILE [--domain X \| --ip Y] [--json]` | Validate a local override rules file and optionally show which rule matches a domain and/or IP without starting the client |
 | `meshvpn paths dump [--bundle FILE \| --paths FILE] [--state-dir DIR] [--transport LIST]` | Dump effective candidate paths as v0 `paths.json` (output contains credentials) |
 | `meshvpn timeline [--since 1h] [--session ID] [--json] [--dir DIR]` | Inspect the local flight-recorder telemetry ring |
 | `meshvpn fixture-config CLIENT_JSON [--sni NAME]... [--server ADDR]... [--transports LIST]` | Convert a fixture `client.json` to v0 `paths.json` |
@@ -480,7 +481,7 @@ CI (`.github/workflows/client-ui.yml`) runs `flutter pub get`, `flutter analyze`
 
 ### 12.4. `meshvpn doctor`
 
-`meshvpn doctor [--state-dir DIR] [--timeout 5s] [--json]` runs read-only diagnostics for pilot testers without modifying files, locking the state directory, or changing OS state:
+`meshvpn doctor [--state-dir DIR] [--rules FILE] [--timeout 5s] [--json]` runs read-only diagnostics for pilot testers without modifying files, locking the state directory, or changing OS state:
 
 - **`enrollment`:** checks `state.json` and `device.key` existence/validity and configured authority count.
 - **`bundle`:** verifies the installed `bundle.cbor` (read-only), reports sequence, age, and soft-expiry status (warning if soft-expired or created in the future).
@@ -490,6 +491,7 @@ CI (`.github/workflows/client-ui.yml`) runs `flutter pub get`, `flutter analyze`
 - **`system_tools` / `windows_service`:** checks `nft` and `ip` on Linux, or queries the `MeshVPN` service state via read-only SCM access on Windows.
 - **`authority_reachability`:** probes `GET /v1/health` (TLS-pinned, bounded by `--timeout`) across configured authorities.
 - **`entries_reachable`:** TCP-dials unique entry endpoints from the active bundle (`skip` for UDP-only entries because UDP is connectionless).
+- **`local_rules`:** included only when `--rules FILE` is given; validates the local override rules file read-only, reports counts only (omitting rule IDs, domains, CIDRs, and file paths), and warns if `direct` rules require geo-split direct marking (Windows `up`) or include IPv6 CIDRs while IPv6 is blocked (`up`).
 
 Every failed or warned check includes a short `hint` describing how to fix it. If `status.json` indicates a running TUN session, unreachable direct probes note that the kill switch may be active. The command exits non-zero when any check reports `fail` (after still printing the full text or JSON report to stdout).
 
