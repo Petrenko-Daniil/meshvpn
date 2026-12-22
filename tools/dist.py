@@ -65,6 +65,7 @@ def validate_version(version: str) -> str:
     return version
 
 
+DEFAULT_LINUX_EXTRAS_DIR = Path(__file__).resolve().parent.parent / "client" / "packaging" / "systemd"
 DEFAULT_WINDOWS_EXTRAS_DIR = Path(__file__).resolve().parent.parent / "client" / "packaging" / "windows"
 
 
@@ -171,6 +172,12 @@ def main() -> int:
     parser.add_argument("--bin-dir", required=True, type=Path, help="Input directory from make build")
     parser.add_argument("--dist-dir", required=True, type=Path, help="Output directory for archives")
     parser.add_argument(
+        "--linux-extras-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of extra files to bundle in the linux-amd64 tar.gz (defaults to client/packaging/systemd when present)",
+    )
+    parser.add_argument(
         "--windows-extras-dir",
         type=Path,
         default=None,
@@ -191,6 +198,14 @@ def main() -> int:
     bin_dir = args.bin_dir.resolve()
     dist_dir = args.dist_dir.resolve()
     selected = set(args.platform) if args.platform else {p for p, _ in PLATFORMS}
+    if args.linux_extras_dir is not None:
+        linux_extras: Path | None = args.linux_extras_dir.resolve()
+        if not linux_extras.is_dir():
+            raise FileNotFoundError(f"missing linux extras directory: {linux_extras}")
+    elif DEFAULT_LINUX_EXTRAS_DIR.is_dir():
+        linux_extras = DEFAULT_LINUX_EXTRAS_DIR
+    else:
+        linux_extras = None
     if args.windows_extras_dir is not None:
         win_extras: Path | None = args.windows_extras_dir.resolve()
         if not win_extras.is_dir():
@@ -208,7 +223,12 @@ def main() -> int:
     for platform, ext in PLATFORMS:
         if platform not in selected:
             continue
-        extras = win_extras if platform == "windows-amd64" else None
+        if platform == "linux-amd64":
+            extras = linux_extras
+        elif platform == "windows-amd64":
+            extras = win_extras
+        else:
+            extras = None
         files = list_files(bin_dir / platform, extras_dir=extras)
         prefix = f"meshvpn-{version}-{platform}"
         archive_path = dist_dir / f"{prefix}.{ext}"
