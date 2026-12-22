@@ -28,7 +28,7 @@ export PATH := $(TOOLS_DIR):$(PATH)
 
 
 .PHONY: vectors-check hooks-test engine-src
-.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build build-windows-check clean \
+.PHONY: help hooks tools check fmt fmt-check vet lint test secrets build build-windows-check check-windows clean \
         test-compat test-api $(addprefix test-,$(MODULES))
 
 help: ## Show targets
@@ -147,9 +147,15 @@ build: engine-src ## Build binaries for linux/amd64 and windows/amd64 into ./bin
 	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/meshctl
 	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -tags '$(CLIENT_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/windows-amd64/ ./cmd/...
 
-build-windows-check: engine-src ## Type-check the Windows builds (go vet, no binaries written)
-	cd core   && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) vet ./cmd/meshctl/...
-	cd client && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) vet -tags '$(CLIENT_TAGS)' ./...
+check-windows: engine-src ## Vet and compile tests for Windows (GOOS=windows GOARCH=amd64)
+	@for m in core server client; do \
+	  echo "check-windows $$m"; \
+	  $(MODTAGS); \
+	  (cd $$m && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) vet -tags "$$tags" ./... && \
+	   GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) test -exec /bin/true -tags "$$tags" ./...) || exit 1; \
+	done
+
+build-windows-check: check-windows
 
 clean: ## Remove build output
 	rm -rf $(BIN_DIR)

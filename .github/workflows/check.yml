@@ -21,8 +21,8 @@ jobs:
           cache: true
       - name: Install tools
         run: make tools
-      - name: Windows build check
-        run: PATH="$PWD/.tools:$PATH" make build-windows-check
+      - name: Windows check
+        run: PATH="$PWD/.tools:$PATH" make check-windows
       - name: Quick check (pull requests and pushes)
         if: github.event_name != 'schedule'
         run: PATH="$PWD/.tools:$PATH" make check-quick
