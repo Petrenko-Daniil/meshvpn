@@ -11,6 +11,48 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Runs a make target while streaming output and emitting ::error
+      # annotations for failing make targets and failed Go tests/packages.
+      RUN_MAKE: |
+        set -euo pipefail
+        target="$1"
+        log="$(mktemp)"
+        trap 'rm -f "$log"' EXIT
+        set +e
+        PATH="$PWD/.tools:$PATH" make "$target" 2>&1 | tee "$log"
+        rc=$?
+        set -e
+        if [ "$rc" -ne 0 ]; then
+          targets="$(sed -nE 's/^make(\[[0-9]+\])?: \*\*\* \[([^]]*: )?([^]]+)\] Error .*/\3/p' "$log" | awk '!seen[$0]++{if(n++)printf ", "; printf "%s", $0}')"
+          if [ -n "$targets" ]; then
+            echo "::error title=Make target failed::${targets} (exit ${rc})"
+          else
+            echo "::error title=Make failed::${target} (exit ${rc})"
+          fi
+          tests="$(sed -nE 's/^[[:space:]]*--- FAIL: ([^[:space:]]+).*/\1/p' "$log" | awk '!seen[$0]++')"
+          emitted=0
+          if [ -n "$tests" ]; then
+            count="$(wc -l <<<"$tests")"
+            awk 'NR<=7 { print "::error title=Test failed::" $0 }' <<<"$tests"
+            if [ "$count" -gt 7 ]; then
+              rest="$(awk 'NR>7 { if (n++) printf ", "; printf "%s", $0 }' <<<"$tests")"
+              echo "::error title=More failed tests::${rest}"
+              emitted=8
+            else
+              emitted="$count"
+            fi
+          fi
+          pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*\[.*failed\])$/\1/p' "$log" | awk '!seen[$0]++')"
+          if [ -z "$tests" ] && [ -z "$pkgs" ]; then
+            pkgs="$(sed -nE 's/^FAIL[[:space:]]+([^[:space:]].*)$/\1/p' "$log" | awk '!seen[$0]++')"
+          fi
+          if [ -n "$pkgs" ] && [ "$emitted" -lt 9 ]; then
+            limit=$((9 - emitted))
+            awk -v lim="$limit" 'NR<=lim { print "::error title=Package failed::" $0 }' <<<"$pkgs"
+          fi
+        fi
+        exit "$rc"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,13 +61,16 @@ jobs:
         with:
           go-version-file: core/go.mod
           cache: true
+          cache-dependency-path: |
+            go.work.sum
+            */go.sum
       - name: Install tools
         run: make tools
       - name: Windows check
-        run: PATH="$PWD/.tools:$PATH" make check-windows
+        run: bash -c "$RUN_MAKE" _ check-windows
       - name: Quick check (pull requests and pushes)
         if: github.event_name != 'schedule'
-        run: PATH="$PWD/.tools:$PATH" make check-quick
+        run: bash -c "$RUN_MAKE" _ check-quick
       - name: Full check (nightly)
         if: github.event_name == 'schedule'
-        run: PATH="$PWD/.tools:$PATH" make check
+        run: bash -c "$RUN_MAKE" _ check
