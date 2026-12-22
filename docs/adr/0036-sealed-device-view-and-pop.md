@@ -1,6 +1,6 @@
 # ADR-0036: Sealed Device View (`device-view`) and `GetBundle` Proof of Possession
 
-**Status:** proposed · 2026-12-18 · Supplements [ADR-0020](0020-sealed-box-format.md), [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0031](0031-authority-sync-v1.md) · Spec: [`spec/bundle/README.md`](../../spec/bundle/README.md), [`spec/proto/authority/README.md`](../../spec/proto/authority/README.md) · Refs: #8
+**Status:** accepted · 2026-12-22 · Supplements [ADR-0020](0020-sealed-box-format.md), [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0031](0031-authority-sync-v1.md) · Spec: [`spec/bundle/README.md`](../../spec/bundle/README.md), [`spec/proto/authority/README.md`](../../spec/proto/authority/README.md) · Refs: #8
 
 ## Context
 

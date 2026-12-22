@@ -43,6 +43,6 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0033](0033-policy-groups-quotas.md) | Groups, resource policies and quota pacing | accepted |
 | [0034](0034-admin-product-and-extensions.md) | Admin product and extension model | proposed |
 | [0035](0035-awg-in-default-builds.md) | AmneziaWG in the default desktop client and server builds | accepted |
-| [0036](0036-sealed-device-view-and-pop.md) | Sealed device view (`device-view`) and `GetBundle` proof of possession | proposed |
+| [0036](0036-sealed-device-view-and-pop.md) | Sealed device view (`device-view`) and `GetBundle` proof of possession | accepted |
 | [0037](0037-admin-stack-laravel-for-go.md) | Admin backend on Laravel for Go; Vue web admin (supersedes stack parts of ADR-0034) | proposed |
 | [0038](0038-node-to-authority-reports.md) | Node-to-authority authenticated reports (`StateRecord`, `POST /v1/state`, billing period) | proposed |
