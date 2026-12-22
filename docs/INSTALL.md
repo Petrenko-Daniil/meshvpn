@@ -137,11 +137,12 @@ the installer opens only the ports you pass with `--port`.
 ### 4.1 Generate node keys
 
 ```sh
-./meshd init-keys --dir /var/lib/meshd/keys --json
+./meshd init-keys --dir /var/lib/meshd/keys --authority --json
 ```
 
-This prints `node_id`, `sign_key`, `box_key`, `issuer_key`, and the other public keys. The
-owner's CLI needs only the public values. The key files stay in `--dir` on the server.
+This prints `node_id`, `sign_key`, `box_key`, `issuer_key_id`, `issuer_key`, and the other public
+keys. Pass `--authority` only for hosts running the authority role (it generates `issuer.key`).
+The owner's CLI needs only the public values. The key files stay in `--dir` on the server.
 
 ### 4.2 Install with the installer
 
@@ -200,10 +201,15 @@ meshctl user add --name admin
 ```
 
 `meshctl init` also takes `--offline` (create the network without contacting authorities),
-`--recovery N` and `--overlay-prefix`. `meshctl user add` returns the `user_id`.
+`--recovery N` and `--overlay-prefix`. `--no-passphrase` is accepted consistently across `meshctl`
+commands (for testing only; on encrypted key files it still fails and asks for `--passphrase-file`
+or `MESHCTL_PASSPHRASE`). `meshctl user add`, `device add`, and `node add` print the created
+`user_id`, `device_id`, and `node_id` in both text and `--json` output.
 
-Pinning the authority with `signkey=` is needed for the invite step. Without it, `device invite`
-fails with "has no pinned sign_key or node_id", unless you add `--webpki`.
+Pinning the authority with `signkey=` is needed for the invite step. Adding an unpinned authority
+in `init` or `authority add` prints a warning, and `device invite` refuses it with "has no pinned
+sign_key or node_id" unless you pin it or explicitly opt in with `--webpki` (only for CA-trusted
+TLS certificates).
 
 Register a node:
 
@@ -229,8 +235,8 @@ Push the owner's operations to the authorities with `meshctl sync push`. This wa
 against a live authority.
 
 Verified locally (offline mode, scratch state directory): `init`, `user add`, `device add`,
-`device invite --webpki`, `bundle export`, `status`. The client's `keygen` ran, and `enroll`
-reached the authority and failed cleanly when it was unreachable.
+`device invite` (pinned and `--webpki`), `bundle export`, `status`. The client's `keygen` ran,
+and `enroll` reached the authority and failed cleanly when it was unreachable.
 
 `server/deploy/bootstrap-admin.sh` automates the owner side for a first node
 (`--authority-url`, `--sign-key`, `--box-key`, `--invite-out`, `--bundle-out`, see
@@ -298,8 +304,10 @@ Checked on this repository at the time of writing:
   verified against an existing `dist/`.
 - `install.sh --dry-run` run in a sandbox root (`MESHD_ROOT`); it did not touch the host. An
   invalid network id exits with status 1.
-- `meshd init-keys --json` run in a scratch directory.
-- `meshctl` owner flow run offline in a scratch state directory (see section 4.3).
+- `meshd init-keys --authority --json` run in a scratch directory.
+- `meshctl` owner flow run offline in a scratch state directory (see sections 4.3 and 4.4),
+  including `--no-passphrase` consistency, missing-flag hints, unpinned-authority warnings,
+  text-mode ID output, and both pinned and `--webpki` invites.
 - `meshvpn keygen` and `meshvpn enroll` run locally (enroll stops at the unreachable authority).
 - `meshvpn up`, `down`, the systemd unit and the Windows service were **not** run (they need
   root or a Windows host).
