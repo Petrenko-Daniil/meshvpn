@@ -31,8 +31,8 @@ module=$1
 shift
 
 case "$module" in
-	spec|core|client|server|engine|lab) ;;
-	*) echo "agent-test: unknown module '$module' (spec core client server engine lab)" >&2; exit 2 ;;
+	spec|core|client|server|engine|lab|api) ;;
+	*) echo "agent-test: unknown module '$module' (spec core client server engine lab api)" >&2; exit 2 ;;
 esac
 if [ ! -d "$root/$module" ]; then
 	echo "agent-test: module directory '$root/$module' does not exist" >&2

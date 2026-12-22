@@ -29,7 +29,7 @@ export PATH := $(TOOLS_DIR):$(PATH)
 
 .PHONY: vectors-check hooks-test engine-src
 .PHONY: help hooks tools check fmt fmt-check vet lint test secrets build build-windows-check clean \
-        test-compat $(addprefix test-,$(MODULES))
+        test-compat test-api $(addprefix test-,$(MODULES))
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n",$$1,$$2}'
@@ -89,6 +89,10 @@ test: $(addprefix test-,$(MODULES)) ## Run all tests
 
 $(addprefix test-,$(filter-out client engine server,$(MODULES))): test-%:
 	@echo "test $*"; cd $* && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) ./...
+
+# Admin API (api/, separate submodule; not in MODULES: make check does not cover it yet).
+test-api: ## Run admin API tests (api/ submodule)
+	@echo "test api"; cd api && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) ./...
 
 test-server: engine-src
 	@echo "test server"; cd server && $(LOCKED) $(GO) test -race -count=1 $(TESTFLAGS) -tags '$(SERVER_TAGS)' ./...
