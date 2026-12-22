@@ -273,7 +273,7 @@ jobs:
               network_id = $netInfo.network_id
               key_dir    = $srvKeys
               data_dir   = $srvData
-              log_level  = "info"
+              log_level  = "debug"
               authority  = [ordered]@{
                 listen_addr  = "127.0.0.1:$authPort"
                 secrets_file = $secretsPath
@@ -299,7 +299,7 @@ jobs:
                 )
                 poll_interval = "1s"
                 poll_jitter   = "0s"
-                log_level     = "info"
+                log_level     = "debug"
                 probe_sink    = [ordered]@{
                   enabled     = $true
                   listen_addr = "127.0.0.1:$sinkPort"
@@ -359,14 +359,24 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           function Emit-ErrorLog {
-            param([string]$Title, [string]$Path, [int]$TailLines = 25)
+            param([string]$Title, [string]$Path, [int]$TailLines = 25, [switch]$FromHead)
             $text = ""
             if ($Path -and (Test-Path $Path)) {
-              $lines = Get-Content -Path $Path -Tail $TailLines -ErrorAction SilentlyContinue
+              if ($FromHead) {
+                $lines = Get-Content -Path $Path -TotalCount $TailLines -ErrorAction SilentlyContinue
+              } else {
+                $lines = Get-Content -Path $Path -Tail $TailLines -ErrorAction SilentlyContinue
+              }
               if ($lines) { $text = ($lines -join "`n") }
             }
             if (-not $text) { $text = "(no log output)" }
-            if ($text.Length -gt 3500) { $text = $text.Substring($text.Length - 3500) }
+            if ($text.Length -gt 3500) {
+              if ($FromHead) {
+                $text = $text.Substring(0, 3500)
+              } else {
+                $text = $text.Substring($text.Length - 3500)
+              }
+            }
             $enc = $text.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
             Write-Host "::error title=$Title::$enc"
           }
@@ -376,6 +386,9 @@ jobs:
           $clientState = Join-Path $env:ProgramData "MeshVPN"
           $svcLog = Join-Path $clientState "meshvpn.log"
           $stepLog = Join-Path $work "service-smoke.log"
+          $diagNet = Join-Path $work "diag-net.log"
+          $diagWfp = Join-Path $work "diag-wfp.log"
+          $wfpUp = Join-Path $work "wfp-up.xml"
           $meshdErr = Join-Path $work "server\meshd.err.log"
           $sinkPort = (Get-Content -Path (Join-Path $work "sink.port") -Raw).Trim()
 
@@ -383,7 +396,7 @@ jobs:
           # flag so the runner control channel is never hard-blocked during this test.
           # Keep the live-tunnel window strictly bounded inside try/finally so routes,
           # DNS and WFP filters are always removed before this step returns to GitHub.
-          $installArgs = @("service", "install", "--state-dir", $clientState, "--dns", "127.0.0.1:53", "--lan", "off", "--log-level", "info")
+          $installArgs = @("service", "install", "--state-dir", $clientState, "--dns", "127.0.0.1:53", "--lan", "off", "--log-level", "debug")
           $worker = Get-Process -Name "Runner.Worker" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($worker -and $worker.Path -and (Test-Path $worker.Path)) {
             $installArgs += @("--monitor-app", $worker.Path)
@@ -420,7 +433,6 @@ jobs:
 
             # Confirm WFP filters are actually present while running.
             $stage = "verify WFP filters up"
-            $wfpUp = Join-Path $work "wfp-up.xml"
             & netsh wfp show filters file="$wfpUp" *>> $stepLog
             if (-not (Select-String -Path $wfpUp -Pattern "1c2d152e-7342-429d-a123-dc05a934df44" -Quiet)) {
               throw "MeshVPN WFP provider/filters not found while service is up"
@@ -446,6 +458,68 @@ jobs:
           } catch {
             $failedStage = $stage
             $testErr = $_
+            # Capture live network/route/DNS/listener and WFP state before finally tears it down.
+            try {
+              $netLines = @()
+              $netLines += "=== adapters ==="
+              $netLines += (Get-NetAdapter -ErrorAction SilentlyContinue | Format-Table -AutoSize Name, ifIndex, Status, LinkSpeed | Out-String -Width 160).Trim()
+              $netLines += "=== ipv4 interfaces ==="
+              $netLines += (Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue | Sort-Object InterfaceMetric | Format-Table -AutoSize InterfaceAlias, InterfaceIndex, InterfaceMetric, ConnectionState | Out-String -Width 160).Trim()
+              $netLines += "=== ipv4 routes ==="
+              $netLines += (Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Sort-Object DestinationPrefix | Format-Table -AutoSize DestinationPrefix, NextHop, InterfaceAlias, InterfaceIndex, RouteMetric | Out-String -Width 160).Trim()
+              $netLines += "=== ipv4 dns ==="
+              $netLines += (Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses } | Format-Table -AutoSize InterfaceAlias, InterfaceIndex, ServerAddresses | Out-String -Width 160).Trim()
+              $netLines += "=== sink/meshd listeners ==="
+              $srvPidFile = Join-Path $work "server\meshd.pid"
+              $srvPid = if (Test-Path $srvPidFile) { (Get-Content $srvPidFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
+              $netLines += (Get-NetTCPConnection -State Listen -LocalPort ([int]$sinkPort) -ErrorAction SilentlyContinue | Format-Table -AutoSize LocalAddress, LocalPort, OwningProcess | Out-String -Width 160).Trim()
+              if ($srvPid) {
+                $netLines += (Get-NetUDPEndpoint -OwningProcess ([int]$srvPid) -ErrorAction SilentlyContinue | Format-Table -AutoSize LocalAddress, LocalPort, OwningProcess | Out-String -Width 160).Trim()
+              }
+              $netLines -join "`n" | Set-Content -Path $diagNet -Encoding utf8
+            } catch {
+              "diag-net failed: $_" | Set-Content -Path $diagNet -Encoding utf8
+            }
+            try {
+              if (-not (Test-Path $wfpUp)) {
+                & netsh wfp show filters file="$wfpUp" *>> $stepLog
+              }
+              if (Test-Path $wfpUp) {
+                [xml]$wfpXml = Get-Content -Path $wfpUp -Raw -ErrorAction Stop
+                $prov = "1c2d152e-7342-429d-a123-dc05a934df44"
+                $sub = "bb2141b0-0f53-4848-80de-f1d4adc393eb"
+                $items = @($wfpXml.SelectNodes("//filters/item") | Where-Object {
+                  ($_.providerKey -and $_.providerKey.ToLowerInvariant().Trim('{}') -eq $prov) -or
+                  ($_.subLayerKey -and $_.subLayerKey.ToLowerInvariant().Trim('{}') -eq $sub)
+                })
+                $wfpLines = @("meshvpn filters: $($items.Count)")
+                foreach ($it in $items) {
+                  $w = $it.weight.uint8
+                  $act = $it.action.type
+                  $lyr = $it.layerKey
+                  $nm = $it.displayData.name
+                  $conds = @()
+                  foreach ($fc in $it.filterCondition.item) {
+                    $cv = $fc.conditionValue
+                    $val = if ($cv.uint8) { $cv.uint8 }
+                      elseif ($cv.uint16) { $cv.uint16 }
+                      elseif ($cv.uint32) { $cv.uint32 }
+                      elseif ($cv.uint64) { $cv.uint64 }
+                      elseif ($cv.v4AddrMask) { "$($cv.v4AddrMask.addr)/$($cv.v4AddrMask.mask)" }
+                      elseif ($cv.v6AddrMask) { "$($cv.v6AddrMask.addr)/$($cv.v6AddrMask.prefixLength)" }
+                      elseif ($cv.byteBlob) { "blob($($cv.byteBlob.data.Length)b)" }
+                      else { $cv.type }
+                    $conds += "$($fc.fieldKey):$($fc.matchType)=$val"
+                  }
+                  $wfpLines += "w=$w $act $lyr [$nm] $($conds -join ', ')"
+                }
+                $wfpLines -join "`n" | Set-Content -Path $diagWfp -Encoding utf8
+              } else {
+                "wfp-up.xml not found" | Set-Content -Path $diagWfp -Encoding utf8
+              }
+            } catch {
+              "diag-wfp failed: $_" | Set-Content -Path $diagWfp -Encoding utf8
+            }
           } finally {
             if ($installed) {
               & $meshvpn service stop *>> $stepLog
@@ -465,15 +539,19 @@ jobs:
           if ($testErr) {
             "--- failed step: $failedStage ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
             "$testErr" | Out-File -FilePath $stepLog -Append -Encoding utf8
+            Emit-ErrorLog -Title "Windows client service smoke test failed ($failedStage)" -Path $stepLog -TailLines 25
+            if (Test-Path $diagNet) {
+              Emit-ErrorLog -Title "Smoke diagnostics: net, routes, DNS, listeners" -Path $diagNet -TailLines 120 -FromHead
+            }
+            if (Test-Path $diagWfp) {
+              Emit-ErrorLog -Title "Smoke diagnostics: MeshVPN WFP filters" -Path $diagWfp -TailLines 120 -FromHead
+            }
             if (Test-Path $svcLog) {
-              "--- meshvpn.log ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
-              Get-Content -Path $svcLog -Tail 20 | Out-File -FilePath $stepLog -Append -Encoding utf8
+              Emit-ErrorLog -Title "Smoke diagnostics: meshvpn.log" -Path $svcLog -TailLines 40
             }
             if (Test-Path $meshdErr) {
-              "--- meshd.err.log ---" | Out-File -FilePath $stepLog -Append -Encoding utf8
-              Get-Content -Path $meshdErr -Tail 10 | Out-File -FilePath $stepLog -Append -Encoding utf8
+              Emit-ErrorLog -Title "Smoke diagnostics: meshd.err.log" -Path $meshdErr -TailLines 40
             }
-            Emit-ErrorLog -Title "Windows client service smoke test failed ($failedStage)" -Path $stepLog -TailLines 40
             throw $testErr
           }
 
