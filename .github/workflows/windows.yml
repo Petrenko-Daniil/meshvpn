@@ -57,12 +57,35 @@ jobs:
           bash engine/third_party/fetch.sh
       - name: Test field-test agent
         working-directory: lab
-        run: go test -count=1 -tags "$CLIENT_TAGS" ./fieldagent/... ./cmd/fieldagent
+        run: |
+          set -uo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -count=1 -tags "$CLIENT_TAGS" ./fieldagent/... ./cmd/fieldagent 2>&1 | tee "$log"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            # Job logs need sign-in; surface the failing lines as an annotation.
+            msg="$(tr -d '\r' <"$log" | grep -E -A3 -- '--- FAIL|_test\.go:[0-9]+|^FAIL|^panic|warning' | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            echo "::error title=field-test agent::${msg}"
+          fi
+          exit "$rc"
       # Installs a real scheduled task: updates, rollback and uninstall, in the
       # normal and (the runner is elevated) the extended mode.
       - name: Field-test agent end to end
+        if: success() || failure()
         working-directory: lab
-        run: go test -count=1 -v -timeout 15m -tags "$CLIENT_TAGS,fielde2e" -run '^TestE2E' ./fieldagent
+        run: |
+          set -uo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          go test -count=1 -v -timeout 15m -tags "$CLIENT_TAGS,fielde2e" -run '^TestE2E' ./fieldagent 2>&1 | tee "$log"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            # Job logs need sign-in; surface the failing lines as an annotation.
+            msg="$(tr -d '\r' <"$log" | grep -E -A3 -- '--- FAIL|_test\.go:[0-9]+|^FAIL|^panic|warning' | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            echo "::error title=field-test agent::${msg}"
+          fi
+          exit "$rc"
       - name: Test Windows packages
         working-directory: client
         run: |
