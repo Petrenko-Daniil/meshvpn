@@ -58,6 +58,11 @@ jobs:
       - name: Test field-test agent
         working-directory: lab
         run: go test -count=1 -tags "$CLIENT_TAGS" ./fieldagent/... ./cmd/fieldagent
+      # Installs a real scheduled task: updates, rollback and uninstall, in the
+      # normal and (the runner is elevated) the extended mode.
+      - name: Field-test agent end to end
+        working-directory: lab
+        run: go test -count=1 -v -timeout 15m -tags "$CLIENT_TAGS,fielde2e" -run '^TestE2E' ./fieldagent
       - name: Test Windows packages
         working-directory: client
         run: |
