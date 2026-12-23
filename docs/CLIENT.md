@@ -156,6 +156,16 @@ Paths violating any constraint are excluded: class trust policy, required/forbid
 
 This matrix is data-driven (`Tactics`), not hardcoded.
 
+**AWG exit nodes require overlay membership.** A node configured only as an AWG
+exit, with no entry in the network's overlay section (`core/compile.Overlay.Nodes`),
+has no live overlay network interface even if it has an assigned overlay address —
+so the in-tunnel probe sink has nothing to bind to and AWG-path probes fail
+(`probe connect: dial: context deadline exceeded`), the path is marked `suspect`.
+Required setup: add the node to the overlay section as a single-node overlay (no
+chain peers needed) so it gets a real overlay interface bound to its address; this
+is the supported configuration for an AWG exit to be probe-reachable, not a
+workaround (meshvpn#22).
+
 ### 4.5. k-Path Selection
 
 Per class, compute k-shortest valid paths (Yen's algorithm), selecting 1 primary + 2–3 backups maximizing node-disjointness and first-edge transport diversity. Backups comprise a warm standby (§5.4) and cold candidates; recomputed on events (edge state change, new measurement, bundle update).
