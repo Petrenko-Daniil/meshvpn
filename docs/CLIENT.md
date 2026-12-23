@@ -409,7 +409,7 @@ Still missing for a working Android client:
 | `meshvpn enroll <invite> [--state-dir DIR] [--force] [--timeout 30s] [--json]` | Enroll from an invite file or `meshvpn-invite:...` URI and store sealed credentials (`QR` input and `--update` are planned) |
 | `meshvpn bundle update [--state-dir DIR] [--timeout 30s] [--json]` | Fetch and install a newer verified bundle (direct first, then `tunnel.json` fallback) |
 | `meshvpn up [--bundle FILE \| --paths FILE] [--state-dir DIR] [--lan auto\|off\|CIDR,...] [--dns HOST[:PORT]] [--rules FILE] [--explain-log FILE]` | Enable kill switch → TUN → engine → path selection (defaults to the active enrolled bundle; `--paths` for legacy/debug configs; optional `--rules` overrides ahead of geo-split) |
-| `meshvpn down` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN |
+| `meshvpn down [--state-dir DIR] [--force]` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN; refuses while a live `up` holds `up.lock` unless `--force` is passed |
 | `meshvpn status [--state-dir DIR] [--json]` | Secret-free runtime status and bundle soft-expiry warning from `status.json` (§12.2); per-class paths and probe budget are planned |
 | `meshvpn doctor [--state-dir DIR] [--rules FILE] [--timeout 5s] [--json]` | Read-only pilot diagnostics with fix hints and redacted output (§12.4) |
 | `meshvpn service install [up flags...] \| uninstall \| start \| stop` | Manage the Windows `MeshVPN` service and failure recovery (§11.5) |
@@ -515,9 +515,11 @@ While `meshvpn up` runs (including as the Windows service), it serves the v1 loc
 - **Commands:**
   - `status` (supported): returns the secret-free `StatusReport` (§12.2 plus `api_min`/`api_max` = `1`), sanitized by `SanitizeStatusReport`; `last_error` is reduced by `localAPIError` to safe logical patterns or generic messages (`geo-split reload failed`, `network recovery failed`, `bundle update failed`, or `agent error; see the agent log`).
   - `events` (supported): subscribes the connection (owning it until close, client data, or write timeout) with an optional `types` filter. Replies `{subscribed: true, status}` and streams `status_changed`, `path_changed` (`path_selected`/`path_cleared`/`path_state`), `bundle_updated`, `warning` (`bundle_soft_expired`), `error` (`agent_error`), and `heartbeat` frames.
-  - `connect`, `disconnect`: return `unsupported`.
+  - `connect` (supported via `localapi.Controller`): a running `up` already maintains its session, so this changes nothing and replies `{accepted: true, status}`; returns `busy` while stopping, `not_enrolled` if no active bundle is installed, or `unsupported` when running from `--paths` (once `disconnect` stops `up`, no API remains to start it again).
+  - `disconnect` (supported via `localapi.Controller`): refused with `busy` during startup (so startup always finishes with the kill switch armed); otherwise replies `{accepted: true, status}` with `state: "stopping"` and starts a clean user stop (`sigDisconnect`) only after sending the acceptance. Repeated calls while stopping are idempotent, a concurrent OS stop signal takes precedence, and unlike `SIGTERM` a detach or engine-shutdown error keeps the kill switch armed (ADR-0039 §7.4).
   - `import`: returns `unauthorized` when `replace: true` (enrollment replacement is CLI-only via `meshvpn enroll --force`); otherwise returns `unsupported`.
   - Unknown commands return `unknown_command`.
+- **Instance lock (`down`):** `meshvpn down` creates and holds `up.lock` in the state directory for the duration of teardown (blocking a concurrent `up`) and refuses without changing anything when a live `up` holds the lock (naming the live PID from `status.json` if present) or when the lock cannot be opened, unless `--force` is passed (warns and proceeds).
 - **Limits and hygiene:**
   - Protocol version `v: 1` (`api_min = 1`, `api_max = 1`); outgoing frames pass `spec.AuditAgentMessage` (failing status identifiers are blanked, offending `last_error`/`warning` text is replaced with a redacted placeholder, and other rejected responses fall back to `internal_error`).
   - Request frame cap: `128 KiB` default (`Server` clamps configured overrides at `12 MiB` while `import` bundle is unimplemented); response/event frame cap: `64 KiB`; sanitized free-text fields: `512` UTF-8 bytes.
