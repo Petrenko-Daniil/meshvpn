@@ -26,6 +26,7 @@ The web server holds **one ordinary Trust Chain key**, not a delegation:
 | `res:lease` | assign / release resource seats and sign loan epochs ([ADR-0032](0032-external-subscriptions.md) §7) | network-wide; seat invariants are enforced by `core`, not by the web server |
 | `res:policy@own` | policies and quota pools for entities the web key itself created | bound to the immutable `creator_key` |
 | `res:write@own` | **optional**, only if the web product creates resources itself | omitted by default |
+| `users:write` | lets the web key add users from the hosted web UI (owner decision, 2026-12-23: add users from the web, global/network settings from the app) | **broader than "add users":** this is the only granularity `core/oplog` has today — the same scope also authorizes editing and tombstoning existing `User` entities, and editing, tombstoning and **revoking** `Device` entities and editing/tombstoning `Group` entities (`core/oplog/log.go` scope table; `docs/CONTROL_PLANE.md` §3.3: "manage users, groups, devices"). There is no narrower scope string in `core/` or `spec/` to grant "create only." Accepting this scope means the web key can also delete users, revoke member devices and edit groups, not only add users. If that is wider than intended, splitting `users:write` into finer scopes is a `core`/`spec` change and a separate ADR, not something this ADR can narrow by itself. |
 
 The key carries exactly these strings in `KeyDef.Scopes` (strictly byte-ascending, unique). Anything else requires a new chain `UpdateKey` by `root` and a new ADR if it widens the list above.
 
@@ -34,7 +35,7 @@ The key carries exactly these strings in `KeyDef.Scopes` (strictly byte-ascendin
 Enforced by `core` validation, not by web code:
 
 - Mutate the Trust Chain: add, remove or update keys, change thresholds or params (`chain:*`). Weight 0 contributes nothing toward `ChainThreshold`.
-- Sign `users:write`, `users:secrets`, `nodes:write`, `nodes:revoke`, `policy:write`, `tactics:write`, `billing:write`, `network:write` operations, i.e. everything ADR-0034 §4 reserves for people.
+- Sign `users:secrets`, `nodes:write`, `nodes:revoke`, `policy:write`, `tactics:write`, `billing:write`, `network:write` operations, i.e. everything ADR-0034 §4 reserves for people except the `users:write` grant in §3 (owner decision, 2026-12-23: users are managed from the web; global network settings stay app-only).
 - Hold or derive `master_secret`, `sub_secret[g]`, `K_N[g]`, or any node/device key; rotate secret generations.
 - Issue bundles (`bundle:issue`), allocate AWG leases (`awg:lease`), or sign Config Log checkpoints (`log:checkpoint`, `AnchorLog`).
 - Touch resources created by other keys under an `@own` scope, or change `creator_key`.
@@ -62,7 +63,7 @@ The web backend also never holds the `root` or any `recovery` key, and never she
 
 | Compromise | Attacker can | Attacker cannot | Response |
 |---|---|---|---|
-| Web process or host (key readable) | sign `res:lease` ops and `res:policy@own` for own entities until revoked: reassign seats within policy, release seats, create bad policies on own entities, spam ops | everything in §4; reach `root`; read user secrets or credentials; alter policies of entities created by others | `RemoveKey{full}`, `Reassert`, rotate key, review audit |
+| Web process or host (key readable) | sign `res:lease` ops and `res:policy@own` for own entities until revoked: reassign seats within policy, release seats, create bad policies on own entities, spam ops; and `users:write` ops: add, edit or tombstone `User` entities, edit/tombstone/**revoke** `Device` entities, edit/tombstone `Group` entities | everything in §4; reach `root`; read user secrets or credentials (`users:secrets` stays reserved — no `master_secret` or credential access); alter policies of entities created by others | `RemoveKey{full}`, `Reassert`, rotate key, review audit |
 | Web database leak | read audit log, accounts | sign anything (key is not in the database) | rotate account credentials |
 | Web login account stolen | request actions the account's UI permits | exceed the web key's scope | disable the account; revoke key only if the key was exposed |
 | Operator machine / root key | everything | n/a | out of scope; see [CONTROL_PLANE.md](../CONTROL_PLANE.md) §3.7 |
@@ -74,7 +75,7 @@ Residual risks: seat denial of service by mass release; op spam (mitigated by au
 ## 8. Relation to other decisions
 
 - **Delegation in core:** `Op.Delegation` and `session` stay reserved and rejected. This ADR needs no change to them. If delegation is later enabled, it is a separate ADR and may serve per-member `@own` access (ADR-0033 §5), not the web server's own key.
-- **ADR-0034 §4:** this is the hosted-mode `service` key "limited to `res:lease`" made concrete, including the optional `res:policy@own`. The wording "delegated administrators" there refers to web accounts, not to protocol delegation.
+- **ADR-0034 §4:** this is the hosted-mode `service` key "limited to `res:lease`" made concrete, including the optional `res:policy@own` and, by owner decision 2026-12-23, `users:write`. The wording "delegated administrators" there refers to web accounts, not to protocol delegation. ADR-0034 §4's own sentence "Dangerous operations (users, keys, network-wide policies) are signed only by people in the desktop app or `meshctl`" predates that decision and, for the `users` part only, is superseded by this ADR, the normal way a later ADR narrows an earlier one (AGENTS.md §1: "a decision changes only through a new ADR, never by silently editing an old one"; newer decisions override older ones). ADR-0034's text itself is left untouched here — this ADR is the new decision — but whoever next revises ADR-0034 or folds it into a spec should update that sentence to read "keys and network-wide policies" (drop "users") so the two documents stop disagreeing in prose. `keys` and `network-wide policies` remain people-only, unchanged.
 - **ADR-0037 §3:** "scoped delegated admin or service keys" is read as "scoped chain `service` keys" and Q-C is closed by this ADR. Q-B (local instance holding a root key) is unaffected.
 - **ADR-0032 / 0033:** scopes and `@own` semantics are unchanged.
 
@@ -89,7 +90,7 @@ None are required: the key uses existing wire formats (`KeyDef`, `AddKey`, `Remo
 
 1. Review and accept this ADR (project lead).
 2. `spec/`: confirm existing vectors cover the §4 negatives; add missing ones in a separate commit before any code change.
-3. `core/`: add tests (no new code expected) for the scope matrix of the `web` key: allowed `res:lease`, `res:policy@own`; rejected set of §4; `NotAfter` expiry; `full` revocation and `Reassert`.
+3. `core/`: add tests (no new code expected) for the scope matrix of the `web` key: allowed `res:lease`, `res:policy@own`, `users:write`; rejected set of §4; `NotAfter` expiry; `full` revocation and `Reassert`.
 4. `meshctl`: command to add the web key from a public key with the scope set and `NotAfter`; command to rotate and to revoke.
 5. Admin backend: generate and store the key on the server (file mode `0600`, service user only); sign through Go core packages; write the audit log.
 6. Document operator runbook (rotation, compromise) in docs without real addresses.
