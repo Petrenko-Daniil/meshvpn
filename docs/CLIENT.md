@@ -500,6 +500,30 @@ Every failed or warned check includes a short `hint` describing how to fix it. I
 
 With `--json`, stdout receives `{ok, os, arch, checked_at, summary: {ok, warn, fail, skip}, checks: [{name, status, detail, hint?}]}`.
 
+### 12.5. Local Agent API (`client/localapi`, `ADR-0039`)
+
+While `meshvpn up` runs (including as the Windows service), it serves the v1 local IPC API (`spec/localapi`, 4-byte big-endian length-prefixed UTF-8 JSON) with no TCP or loopback listener. On OSes other than Linux and Windows, `startLocalAPI` is a no-op.
+
+- **Non-fatal startup:** `startLocalAPI` runs only after the kill switch is installed (`up.go`), so it cannot delay locking the host. Any failure to open the socket/pipe, read the Windows operator record, or initialize the server logs a warning and continues running the VPN without the API. Handler panics are recovered and transient `Accept` errors back off instead of stopping the server.
+- **Endpoints:**
+  - **Linux (`client/platform/linux/localapi`):** Unix stream socket at `/run/meshvpn/agent.sock`; parent directory mode `0750` (`root:meshvpn`), socket mode `0660` (bound `0600` before `fchown`/`chmod`, leaving process `umask` untouched). Refuses symlinks, non-socket files, group/world-writable directory modes, and world-accessible socket modes; unlinks on close only if the socket's device and inode still match.
+  - **Windows (`client/platform/windows/localapi`):** named pipe `\\.\pipe\meshvpn-agent` with `FILE_FLAG_FIRST_PIPE_INSTANCE` (initial instance), `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_OVERLAPPED`, owner `Administrators`, and protected DACL `O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)`. An optional operator ACE grants `0x12018b` (read/write without `FILE_CREATE_PIPE_INSTANCE`/`GENERIC_WRITE`, `WRITE_DAC`, `WRITE_OWNER`, or `DELETE`); clients must therefore request at most `FILE_GENERIC_READ|FILE_WRITE_DATA`. A successor instance is created before handing a connected instance off so the pipe name never becomes free.
+- **Who may connect:**
+  - **Linux:** `uid == 0` or members of group `meshvpn` (primary GID or supplementary groups via `LookupUserGroups`), checked via `SO_PEERCRED` before any request frame is read or allocated (PID is audit-only). `client/packaging/systemd/install.sh` creates the system group (`groupadd --system meshvpn`, also declared in `/etc/sysusers.d/meshvpn.conf`) and adds `SupplementaryGroups=meshvpn` to the unit when the group exists, but never adds users. Grant a user access explicitly with `sudo usermod -aG meshvpn <user>` (takes effect at the next login).
+  - **Windows:** `SYSTEM` (`S-1-5-18`), elevated members of `Administrators` (`S-1-5-32-544`, enabled and not deny-only), or the single user SID recorded by `meshvpn service install` in `%ProgramData%\MeshVPN\ipc-operator-sid` (protected DACL `SYSTEM`/`Administrators` only; on read, must be a regular file ≤ 256 bytes owned by `SYSTEM` or `Administrators`). Only individual user SIDs (`S-1-5-21-…` excluding Domain Users/Guests/Computers `513`/`514`/`515`, or Entra ID `S-1-12-1-…`) are accepted; installs run as a service account such as `SYSTEM` keep any earlier record, and a write failure only warns (the desktop app will need administrator rights). Peer tokens are read via `ImpersonateNamedPipeClient` + `OpenThreadToken` (on a locked OS thread) + `RevertToSelf` after reading only the 4-byte frame header; `Anonymous` (`S-1-5-7`), `Network` (`S-1-5-2`), and integrity below `Medium` (`0x2000`) are rejected. Console `meshvpn up` uses the same pipe and operator record.
+  - Both authorized tiers currently receive the same command policy (`RestrictControlToElevated` is not enabled by `cmd/meshvpn`).
+- **Commands:**
+  - `status` (supported): returns the secret-free `StatusReport` (§12.2 plus `api_min`/`api_max` = `1`), sanitized by `SanitizeStatusReport`; `last_error` is reduced by `localAPIError` to safe logical patterns or generic messages (`geo-split reload failed`, `network recovery failed`, `bundle update failed`, or `agent error; see the agent log`).
+  - `events` (supported): subscribes the connection (owning it until close, client data, or write timeout) with an optional `types` filter. Replies `{subscribed: true, status}` and streams `status_changed`, `path_changed` (`path_selected`/`path_cleared`/`path_state`), `bundle_updated`, `warning` (`bundle_soft_expired`), `error` (`agent_error`), and `heartbeat` frames.
+  - `connect`, `disconnect`: return `unsupported`.
+  - `import`: returns `unauthorized` when `replace: true` (enrollment replacement is CLI-only via `meshvpn enroll --force`); otherwise returns `unsupported`.
+  - Unknown commands return `unknown_command`.
+- **Limits and hygiene:**
+  - Protocol version `v: 1` (`api_min = 1`, `api_max = 1`); outgoing frames pass `spec.AuditAgentMessage` (failing status identifiers are blanked, offending `last_error`/`warning` text is replaced with a redacted placeholder, and other rejected responses fall back to `internal_error`).
+  - Request frame cap: `128 KiB` default (`Server` clamps configured overrides at `12 MiB` while `import` bundle is unimplemented); response/event frame cap: `64 KiB`; sanitized free-text fields: `512` UTF-8 bytes.
+  - Timeouts: `10 s` per frame read/write (read deadline cleared after subscribing to `events`), `10 s` Windows pipe handshake timeout (`8` concurrent handshakes), and `2 s` handler drain grace on `Server.Close`.
+  - Concurrency: `16` total connections, `4` per non-root UID (`max(1, maxConns/4)`; Windows maps `TierAdmin` to UID `0` and `TierOperator` to UID `1`), `4` concurrent `events` streams (`busy` when full), `64` queued events per subscriber (oldest dropped and counted in `dropped`), and `15 s` heartbeat interval.
+
 ---
 
 ## 13. Design Hook: Resumable Sessions (`Migrate`)
