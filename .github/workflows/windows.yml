@@ -55,6 +55,9 @@ jobs:
             export PATH="$shim_dir:$PATH"
           fi
           bash engine/third_party/fetch.sh
+      - name: Test field-test agent
+        working-directory: lab
+        run: go test -count=1 -tags "$CLIENT_TAGS" ./fieldagent/... ./cmd/fieldagent
       - name: Test Windows packages
         working-directory: client
         run: |
