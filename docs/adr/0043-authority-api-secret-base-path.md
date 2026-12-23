@@ -53,9 +53,9 @@ is a **site request**. It is answered by the website alone:
   `Allow`, `Retry-After` or project-specific headers, no API rate limiter, no reading of the body as an
   API message, no redirect produced by API routing.
 
-This replaces the previous behaviour, in which `401`, `403`, `405`, `415` and the CBOR `404` could be
-returned for any caller of the listener. **Inside** a secret path they are unchanged, so callers keep
-their failover and diagnostics, and anonymous `Health` still returns `{Version, OK}`.
+The API's `401`, `403`, `405`, `415` and CBOR `404` exist **inside** a secret path only. There they are
+unchanged, so callers keep their failover and diagnostics, and anonymous `Health` still returns
+`{Version, OK}`.
 
 The request path is compared as received (no percent-decoding, no cleaning), in constant time over the
 secret part.
