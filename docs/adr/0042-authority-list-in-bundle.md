@@ -1,6 +1,6 @@
 # ADR-0042: Signed Authority List Delivered in the Bundle
 
-**Status:** proposed · 2026-12-23 · Supplements [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0031](0031-authority-sync-v1.md), [ADR-0036](0036-sealed-device-view-and-pop.md) · Refs: #23, #19
+**Status:** accepted · 2026-12-23 · Supplements [ADR-0027](0027-control-plane-order-and-bundle.md), [ADR-0031](0031-authority-sync-v1.md), [ADR-0036](0036-sealed-device-view-and-pop.md) · Refs: #23, #19
 
 ## 1. Context
 
@@ -181,7 +181,9 @@ Each step is its own commit; wire work comes first.
 7. **`server`:** node and peer use of the list, persisted beside node state.
 8. **Docs and lab:** `INSTALL.md`; a scenario that replaces all original authorities one by one.
 
-## 8. Open questions for the project lead
+## 8. Questions put to the project lead
+
+The ADR was accepted as written (decision comment on #23); the suggested answers below apply.
 
 1. Is it acceptable that anyone who joins the network can see the addresses of all authorities?
    *Suggested:* yes for now, and keep authorities on addresses you can afford to lose.
