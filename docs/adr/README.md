@@ -51,3 +51,4 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0041](0041-web-server-restricted-signing-key.md) | Restricted signing key held by the web server (no delegation) | proposed |
 | [0042](0042-authority-list-in-bundle.md) | Signed authority list delivered in the bundle | accepted |
 | [0043](0043-authority-api-secret-base-path.md) | Authority API under a secret base path | accepted |
+| [0044](0044-field-test-full-traffic-mode.md) | Full-traffic mode of the field-test agent: privileges, consent, bounds | proposed |
