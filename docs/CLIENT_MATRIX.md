@@ -96,7 +96,7 @@
 6. **XHTTP mode coverage (`stream-up` / `packet-up` / `auto` / `stream-one`).**
    Node-side compilation (`serverParams`) accepts only `stream-up` and `packet-up` (`stream-one` is rejected). In subscription rendering, `xray` and `clash` accept `stream-up`, `packet-up`, and `auto` (other modes return an error), and `links`, `xray`, and `clash` all default an empty `path` to `/`.
 7. **Subscription endpoint TLS.**
-   Third-party apps validate subscription URLs against system WebPKI CAs. `server/authority` supports a dedicated `PublicSubListenAddr` TLS 1.3 listener serving only `/v1/sub` and `/v1/sub/` with hot-reloaded `PublicTLSCertPath`/`PublicTLSKeyPath` (checked every 5 s); without those files it falls back to the authority's self-signed Ed25519 leaf cert (suitable only for pinned or in-tunnel fetch per ADR-0031 §2.2).
+   Third-party apps validate subscription URLs against system WebPKI CAs. `server/authority` supports a dedicated `PublicSubListenAddr` TLS 1.3 listener serving only `/v1/sub` and single-segment `/v1/sub/<token>` paths (other paths return plain `404`/`405`) with hot-reloaded `PublicTLSCertPath`/`PublicTLSKeyPath` (checked every 5 s). Non-loopback `PublicSubListenAddr` requires both `PublicTLSCertPath` and `PublicTLSKeyPath`; only a loopback listener falls back to the authority's self-signed Ed25519 leaf cert (suitable for pinned or in-tunnel fetch per ADR-0031 §2.2).
 
 ---
 

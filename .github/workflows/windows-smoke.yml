@@ -226,7 +226,7 @@ jobs:
 
             # Use hysteria2 so no external fallback/dest host is ever referenced.
             $stage = "meshctl profile add"
-            & $meshctl --state-dir $adminDir --offline profile add --id hy2-smoke --protocol hysteria2 --param sni=meshvpn-hy2 *>> $stepLog
+            & $meshctl --state-dir $adminDir --offline profile add --id hy2-smoke --protocol hysteria2 --param sni=www.example.org *>> $stepLog
             if ($LASTEXITCODE -ne 0) { throw "meshctl profile add failed" }
 
             $stage = "meshctl node add"
