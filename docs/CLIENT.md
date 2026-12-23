@@ -409,7 +409,7 @@ Still missing for a working Android client:
 | `meshvpn enroll <invite> [--state-dir DIR] [--force] [--timeout 30s] [--json]` | Enroll from an invite file or `meshvpn-invite:...` URI and store sealed credentials (`QR` input and `--update` are planned) |
 | `meshvpn bundle update [--state-dir DIR] [--timeout 30s] [--json]` | Fetch and install a newer verified bundle (direct first, then `tunnel.json` fallback) |
 | `meshvpn up [--bundle FILE \| --paths FILE] [--state-dir DIR] [--lan auto\|off\|CIDR,...] [--dns HOST[:PORT]] [--rules FILE] [--explain-log FILE]` | Enable kill switch → TUN → engine → path selection (defaults to the active enrolled bundle; `--paths` for legacy/debug configs; optional `--rules` overrides ahead of geo-split) |
-| `meshvpn down [--state-dir DIR] [--force]` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN; refuses while a live `up` holds `up.lock` unless `--force` is passed |
+| `meshvpn down [--state-dir DIR] [--force]` | Idempotent teardown of kill switch, routes, DNS rules, and stale TUN; refuses while a live `up` holds the instance lock; `--force` stops that process first on Linux |
 | `meshvpn status [--state-dir DIR] [--json]` | Secret-free runtime status and bundle soft-expiry warning from `status.json` (§12.2); per-class paths and probe budget are planned |
 | `meshvpn doctor [--state-dir DIR] [--rules FILE] [--timeout 5s] [--json]` | Read-only pilot diagnostics with fix hints and redacted output (§12.4) |
 | `meshvpn service install [up flags...] \| uninstall \| start \| stop` | Manage the Windows `MeshVPN` service and failure recovery (§11.5) |
@@ -521,7 +521,7 @@ While `meshvpn up` runs (including as the Windows service), it serves the v1 loc
   - Unknown commands return `unknown_command`.
 - **Threat notes:**
   - An authorized local user can enroll an unenrolled agent into a network of their choice and thereby make the root agent connect to that invite's authority URLs.
-- **Instance lock (`down`):** `meshvpn down` creates and holds `up.lock` in the state directory for the duration of teardown (blocking a concurrent `up`) and refuses without changing anything when a live `up` holds the lock (naming the live PID from `status.json` if present) or when the lock cannot be opened, unless `--force` is passed (warns and proceeds).
+- **Instance locks (`down`):** besides `up.lock` in the state directory, `up` and `down` take a host-wide lock recording the holder, so `down` sees an `up` started with any `--state-dir`. `down` refuses without changing anything while a live `up` holds a lock. On Linux `down --force` sends SIGTERM to the holder (only when that PID has the lock file open), waits for it to exit and then tears down. When the holder cannot be stopped (Windows, a hung process, an older `up` without the host lock, an unusable lock) nothing is changed and the command says what to do.
 - **Limits and hygiene:**
   - Protocol version `v: 1` (`api_min = 1`, `api_max = 1`); outgoing frames pass `spec.AuditAgentMessage` (failing status identifiers are blanked, offending `last_error`/`warning` text is replaced with a redacted placeholder, and other rejected responses fall back to `internal_error`).
   - Request frame cap: `128 KiB` default (callers authorized for `import` may send frames up to `12 MiB` / `spec.MaxBundleRequestBytes`, serialized one large frame at a time; `Server` clamps configured overrides at `12 MiB`); response/event frame cap: `64 KiB`; sanitized free-text fields: `512` UTF-8 bytes.
