@@ -58,7 +58,7 @@ jobs:
       - name: Test field-test agent
         working-directory: lab
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
           go test -count=1 -tags "$CLIENT_TAGS" ./fieldagent/... ./cmd/fieldagent 2>&1 | tee "$log"
@@ -75,7 +75,7 @@ jobs:
         if: success() || failure()
         working-directory: lab
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
           go test -count=1 -v -timeout 15m -tags "$CLIENT_TAGS,fielde2e" -run '^TestE2E' ./fieldagent 2>&1 | tee "$log"
