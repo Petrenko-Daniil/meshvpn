@@ -1,6 +1,11 @@
 # ADR-0044: Full-Traffic Mode of the Field-Test Agent
 
-**Status:** proposed · 2026-12-23 · Refs: #29
+**Status:** accepted (Option C only) · 2026-12-23, owner decision 2026-12-24 · Refs: #29
+
+**Owner decision (2026-12-24):** build no privileged full-traffic mode now; ship unprivileged
+checks only (Option C, §7/§8), which already arrive by signed automatic update without tester
+action. Question 1 of §9 is answered (C, not B). Questions 2-6 are moot until a privileged mode
+is actually undertaken, and are not decided by this entry.
 
 ## 1. Context
 
