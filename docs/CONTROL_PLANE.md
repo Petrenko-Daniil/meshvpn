@@ -722,3 +722,38 @@ SQLite (WAL): `chain_aum`, `ops` (with local-only `first_seen_at/from` audit hin
 - *Billing idempotency:* billing is source of truth; log ops carry idempotent `payment_id`.
 - *Bounded `full` revocation:* anchored checkpoints bound retroactivity (§4.9).
 - *Live session revocation:* `ServerEngine.KillSessions` (`uid_N:d`) terminates active sessions on revocation/quota exhaust; on shared multiplexed/UDP connections or kernels lacking `CONFIG_INET_DIAG_DESTROY`, the driver explicitly reports partial/unapplied live-kill instead of silently succeeding (ADR-0015, ADR-0029).
+
+---
+
+## 12. Entry Node Visibility and Connection-Data Retention
+
+An entry node is a public-facing `meshd` process: the thing a censor or an adversary who seizes the host can read directly. This section states, precisely, what such a node sees, logs, and retains about a person's connections, and what it deliberately does not — in response to the 2026-12-24 architecture review's finding that person-linked connection surveillance is a direct safety risk during the pilot (real users under Russia/Ukraine state-level censorship). It distinguishes **connection metadata** (who connected, when, to what) from **account/entitlement state** (which device exists, which key generation is active, which resource a seat is bound to) — the latter is control-plane state the network needs to function and is not the problem this section addresses.
+
+### 12.1. What an entry node sees and how long it keeps it
+
+| Data | Seen by entry node? | Logged? | Retained | Reference |
+|---|---|---|---|---|
+| Active session identity (`uid_N:d`, inbound tag, IPv4/IPv6/unknown family) | Yes, in-memory | No | In-memory only; gone when the session closes | `core/node/contract.go` `SessionInfo`: documented privacy invariant — "must never store or expose client IP addresses or source ports" |
+| Client source IP / port | No (by contract) | No | Not retained anywhere in the dataplane contract | `core/node/contract.go:207-216` |
+| Probe-sink requests (liveness/path-quality probes) | Yes (connection accepted) | No — aggregate counters only (`RequestsTotal`, `Bytes`, ...) | Counters only, process lifetime, never written to disk | `server/probesink/probesink.go` (package doc: "never logs or stores client IP addresses or request metadata"); `ErrorLog` explicitly discarded to stop the stdlib server from leaking `RemoteAddr`; enforced by `probesink/audit_test.go` |
+| Source IP of API/bundle requests | Yes, transiently | No — used only as an in-memory rate-limit bucket key (`"ip:" + host`) | Bucket state only, capped at `DefaultMaxRateLimitBuckets` (65,536), evicted on refill; never written to a log or to disk | `authority/server.go` (`s.cfg.RateLimiter.Allow(...)` call sites); `core/sync.RateLimiter` |
+| Oversized-bundle event (`audience_kind`, `audience_id`, byte size) | Yes | Yes, `Warn`, only when a bundle exceeds 4 MiB | Per deployment's log retention (no in-code rotation/TTL) | `authority/server.go` `warnLargeBundle` — ties a *node or device identifier* (account/entitlement identity, not an end-user's traffic) to an event and timestamp; kept as a deliberate ops diagnostic for config bloat, not traffic surveillance |
+| AWG lease commits (kind, lease id, sequence) | Yes | Yes, `Debug` | Per deployment's log retention | `authority/leases.go` — the assigned overlay IPv4 was deliberately **removed** from this log line (this task): it duplicated the signed `AwgLease` op already in the oplog and added only a redundant, address+timestamp log-stream copy with no operational benefit |
+| Account/device/credential/resource state (`Network`, `Node`, `TransportProfile`, `User`, `Device`, `AwgLease`, `Group`, `Resource`, `ResourcePolicy`, `QuotaPool`, `AuthorityList` ops) | Yes (full or scoped replica per §8 table) | N/A — it's signed, CRDT-merged state, not a log | Per §4.9 compaction/horizon rules | `core/oplog/op.go`, `body.go`, `resource.go` — none of these entity types has a client-IP, connection-timestamp, session-duration, or per-connection-bytes field |
+| `SeatLease` holder/time-window history (which device/node held which resource seat, over which epochs) | Yes (synced like any op) | N/A — oplog state | **Retained indefinitely until an admin anchors a checkpoint** (§4.9); no automatic time-based pruning | `core/oplog/resource.go`, `seats.go` — this is allocation/assignment history, not raw traffic (no destination, no payload, no bytes), but any authority or node that syncs the full log can reconstruct which identity held which exit capacity over which time ranges |
+| Per-seat bandwidth totals (`server/usage.Collector`) | Only if wired up | N/A — persisted KV state, not a log line | **Indefinite** — no TTL/eviction in the current code | `server/usage/collector.go:279-289`. **Confirmed dormant**: no `usage.Open`/`usage.Collector` call site exists anywhere in `server/` or `client/` today, so this does not run in the pilot. Flagged below. |
+
+### 12.2. What an entry node explicitly does NOT retain
+
+- Raw client IP addresses or source ports of VPN sessions (contract-enforced, `core/node/contract.go`).
+- Per-client request metadata at the probe sink (code- and test-enforced).
+- A persisted log of client IPs for API/bundle requests (rate-limit key is in-memory only, never logged).
+- Any field, in the oplog or in State Gossip, that ties a specific destination, a connection's start/end time, or bytes transferred to a specific person.
+
+### 12.3. Open items — flagged for the project lead, not resolved here
+
+These are genuine product/architecture tradeoffs, not logging bugs; they are described here rather than decided unilaterally:
+
+1. **`SeatLease` retention cadence.** Seat-holder history is bounded only by *when an admin anchors a checkpoint* (§4.9), not by elapsed time. For a seized entry node (which is also typically a `trusted node` replica, §8 table), this means seat/device-holder history can accumulate indefinitely between checkpoints. Whether to add an automatic, time-boxed compaction cadence (and what horizon) is an architecture decision belonging in an ADR, not a change made in this task.
+2. **`server/usage.Collector` retention before it is wired up.** The collector's current design persists per-seat bandwidth totals with no expiry. It is not wired into any binary today, so it poses no live risk, but it must not be activated for the commercial/metering direction without an explicit retention/eviction policy first — otherwise it reproduces exactly the "person-linked passive monitoring" pattern the 2026-12-24 review said to drop as currently conceived.
+3. **Nested-TLS gap between entry and exit hops** (`docs/ENGINE.md:103-105`, `core/compile/gateway.go:36`): a chained entry node can observe the next hop's address in transit despite `docs/CLIENT.md`'s stated node-isolation model. This is a transport-layer isolation gap, a *different* problem from what an entry node logs/retains about a person (this section's scope), and is non-trivial to fix — it is noted here only for completeness and remains open, as already raised in the 2026-12-24 review's finding #7.
