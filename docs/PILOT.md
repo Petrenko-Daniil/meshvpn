@@ -204,6 +204,14 @@ Never share `state.json`, `device.key`, `paths.json`, `invite.json`, or `*.key` 
 pilot-level recovery path until the admin replica restore in
 `docs/CONTROL_PLANE.md` is available.
 
+Proven end to end against a real authority and a real already-enrolled
+device (not just the tar round trip below) by
+`lab/e2e/authority_backup_restore_doc_test.go` (`TestAuthorityBackupRestoreDocEndToEnd`):
+enroll a device, `meshd backup`, delete `key_dir`, `data_dir`, and the
+secrets file entirely (simulating total loss of the host), `meshd restore`
+into the same, now-empty locations, start a fresh `meshd` process, and
+confirm the same device still fetches a bundle with no re-enrollment.
+
 ```sh
 meshd backup  --config /etc/meshd/meshd.json /root/meshd-backup-YYYYMMDD.tar
 meshd restore --config /etc/meshd/meshd.json /root/meshd-backup-YYYYMMDD.tar
