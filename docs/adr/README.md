@@ -52,3 +52,4 @@ An ADR records a single architectural decision: its context, chosen design, and 
 | [0042](0042-authority-list-in-bundle.md) | Signed authority list delivered in the bundle | accepted |
 | [0043](0043-authority-api-secret-base-path.md) | Authority API under a secret base path | accepted |
 | [0044](0044-field-test-full-traffic-mode.md) | Full-traffic mode of the field-test agent: privileges, consent, bounds | proposed |
+| [0045](0045-root-key-recovery-quorum.md) | Root key recovery quorum: 3 recovery keys, any 2 sufficient to rotate root | proposed |
