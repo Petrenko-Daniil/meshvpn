@@ -260,6 +260,10 @@ Native client per-connection routing, readiness states, warm standby, and freeze
 
 Every local failover emits `failover{from, to, reason, diagnosis}` telemetry so the planner updates immediately without waiting for the next aggregation window.
 
+### 10.4. Config-Driven Removal vs. Health-Driven Failover
+
+A node taken out of service with `Revoke(node)` (CONTROL_PLANE.md §7) is never offered to a client as a candidate path in the first place: the client's path kernel (`core/path`, contract C10) sees it drop out of the candidate set handed to it at the next bundle update, not fail live. This is distinct from §10.1's health-driven failover (RTT/loss/freeze detectors demoting a still-offered path): a config-driven removal takes effect on the next candidate set (`reason: paths-changed`) with no detection delay and no probe needed, because the node was never a candidate to begin with.
+
 ---
 
 ## 11. Entry Buckets and Leak Attribution

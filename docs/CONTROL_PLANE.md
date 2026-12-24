@@ -659,6 +659,7 @@ type StateRecord struct {
 - **Node join:** admin signs `Invite{kind: node, roles, trust_level, max_uses: 1, not_after, bearer_pubkey}`. Self-contained invite token (`network_id`, `bootstrap[]`, `bearer_secret`, `invite_op_hash`) avoids TOFU; `meshd join` connects via bootstrap, sends `NodeEnroll`, and receives a signed log slice + sealed `K_N[g]`.
 - **Device enroll:** in MVP (`ADR-0027`), `meshctl device add` provisions a `NetworkBundle` + credentials sealed for the device (`purpose = "device-creds"`); post-MVP adds `Invite{kind: device}` + `DeviceEnroll` → `UserToken`.
 - **Node replacement:** provision replacement nodes with identical tags (`region:*`, `role:*`) and `Revoke(node)` the old ones; tag-based policies adapt without touching client configs.
+- **Node recovery (censorship):** `meshctl node revoke --id <node_id>` emits `Revoke(node)` for a blocked node. No bundle/server change is needed: a revoked node's entity is absent from the materialized oplog state (same rule as `Revoke(device)`), so it is left out of the next compiled `ClientView` and offered to no device. A client already routing through it drops the path at its next bundle update, through ordinary config-driven path selection (ROUTING §4) rather than waiting for the node to actually go unreachable.
 - **Compromise blast radius:**
 
 | Compromised Asset | Exposed Scope | Response |
