@@ -62,10 +62,21 @@ existing compromise semantics if the old key is known-compromised rather than me
 ADR does not change when to pick which, that's already decided by existing revocation semantics).
 
 **What happens if recovery keys are also lost:** stated plainly, not hidden — if fewer than 2 of
-the 3 recovery keys are ever available when needed, the network's root of trust is permanently
-unrecoverable, same as today. This proposal does not eliminate that risk; it changes the failure
-mode from "lose 1 laptop" to "lose any 2 of 4 total key-holders (owner + 3 recovery), with the
-3 recovery keys deliberately *not* co-located with the owner's own key or with each other."
+the 3 recovery keys are ever available when `owner.key` is also lost, the network's root of trust
+is permanently unrecoverable, same as today. This proposal does not eliminate that risk; it
+changes the failure mode from "lose 1 laptop" to "lose `owner.key` *and* at least 2 of the 3
+recovery keys" — 3 of the 4 total key-holders, not merely any 2 — with the 3 recovery keys
+deliberately *not* co-located with the owner's own key or with each other.
+
+**Standing tradeoff, not just a break-glass path:** at `meshctl init`'s weights (root: weight 100
+against `ChainThreshold: 100`; each recovery key: weight 50), any 2 of the 3 recovery keys already
+meet `ChainThreshold` on their own — they do not need the root key's cooperation, consent, or even
+awareness to act, including to replace the root key itself, at any time, not only after root is
+confirmed lost. This is the cost of removing the single point of failure: a holder of `owner.key`
+no longer has sole, unilateral control once 3 recovery keys exist — any 2 recovery-key holders
+colluding have the same power. The custodian choice in the preceding paragraph must account for
+this: the 3 recovery-key holders must be trusted not to collude with each other, not merely trusted
+to safeguard their own key.
 
 ## 3. What this ADR explicitly leaves open
 
